@@ -14,17 +14,43 @@
 """
 from __future__ import annotations
 
+import os
+from contextlib import contextmanager
 from typing import Any
 
 
 DEFAULT_MODEL = "BAAI/bge-small-zh-v1.5"
 
 
+@contextmanager
+def _offline_hub(enabled: bool):
+    """加载期间禁止 huggingface_hub 访问远端。
+
+    正式问答不能因为远端 HEAD 请求超时（5 分钟重试）把请求拖成 503；
+    本地有缓存就离线加载，没缓存就立刻失败以便上层降级关键词检索。
+    """
+    previous = os.environ.get("HF_HUB_OFFLINE")
+    if enabled:
+        os.environ["HF_HUB_OFFLINE"] = "1"
+    try:
+        yield
+    finally:
+        if enabled:
+            if previous is None:
+                os.environ.pop("HF_HUB_OFFLINE", None)
+            else:
+                os.environ["HF_HUB_OFFLINE"] = previous
+
+
 class SemanticEmbedder:
     """用 sentence-transformers 把文本编码成单位向量。"""
 
     def __init__(
-        self, model_name: str = DEFAULT_MODEL, model_id: str | None = None
+        self,
+        model_name: str = DEFAULT_MODEL,
+        model_id: str | None = None,
+        *,
+        local_files_only: bool = True,
     ) -> None:
         try:
             from sentence_transformers import SentenceTransformer
@@ -36,7 +62,10 @@ class SemanticEmbedder:
         self.model_name = model_name
         # model_id 是索引的版本标识：换模型必须换 id，否则新旧向量混用会出错
         self.model_id = model_id or f"semantic:{model_name}"
-        self._model: Any = SentenceTransformer(model_name)
+        with _offline_hub(local_files_only):
+            self._model: Any = SentenceTransformer(
+                model_name, local_files_only=local_files_only
+            )
 
     def embed(self, text: str) -> tuple[float, ...]:
         import numpy as np

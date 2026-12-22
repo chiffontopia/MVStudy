@@ -51,12 +51,14 @@ def answer_with_event(
     class_id: str = "",
     occurred_at: str,
     topic: str = "",
+    retriever: str = "semantic",
 ) -> dict[str, Any]:
     """回答一次，并记一条幂等事件；返回结果附带 event={event_id, inserted}。
 
     重放同一个 event_id 时：回答照常返回（可重算），但事件只记一条。
+    retriever 透传给检索策略，默认语义；旧测试可显式指定 keyword。
     """
-    result = answer_question(question, materials, actor)
+    result = answer_question(question, materials, actor, retriever=retriever)
     event = make_answer_event(
         result, actor, event_id,
         class_id=class_id, occurred_at=occurred_at, topic=topic,

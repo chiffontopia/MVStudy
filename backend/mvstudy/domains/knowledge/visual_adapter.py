@@ -43,11 +43,16 @@ class LocalVisionAdapter:
             from transformers import AutoModelForImageTextToText, AutoProcessor
 
             self._processor = AutoProcessor.from_pretrained(MODEL_ID)
-            self._model = AutoModelForImageTextToText.from_pretrained(
-                MODEL_ID,
-                torch_dtype=torch.float16 if torch.cuda.is_available() else "auto",
-                device_map="auto",
-            )
+            # CPU 上用 bfloat16 整体加载：避免 device_map="auto" 在内存紧张时
+            # 把 lm_head offload 到 meta device，导致 generate 时 KeyError。
+            if torch.cuda.is_available():
+                self._model = AutoModelForImageTextToText.from_pretrained(
+                    MODEL_ID, torch_dtype=torch.float16, device_map="auto"
+                )
+            else:
+                self._model = AutoModelForImageTextToText.from_pretrained(
+                    MODEL_ID, torch_dtype=torch.bfloat16
+                )
             self._model.eval()
         return self._processor, self._model
 

@@ -105,9 +105,11 @@ LOCAL_SAMPLES: dict[tuple[str, str], str] = {
     ("mv-01-lenet-mnist", PLAIN_IMAGE):
         "backend/mvstudy/domains/knowledge/data/samples/mnist_train_0_label5.png",
     ("mv-06-maskrcnn-coco", ANNOTATED):
-        "backend/mvstudy/domains/knowledge/data/samples/coco_zebra_000000000009.jpg",
+        # 反馈 3：改用 COCO val2017 #470924 叠加真实实例掩码的标注可视化图，
+        # 不再用未叠加掩码的原图（原 coco_zebra 文件名也与实际内容不符）。
+        "backend/mvstudy/domains/knowledge/data/samples/coco_annotated_470924.png",
     ("mv-11-hrnet-pose", ANNOTATED):
-        "backend/mvstudy/domains/knowledge/data/samples/coco_zebra_000000000009.jpg",
+        "backend/mvstudy/domains/knowledge/data/samples/coco_annotated_470924.png",
     ("mv-02-resnet-imagenet", CURVE):
         "backend/mvstudy/domains/knowledge/data/samples/resnet_fig4_curves.png",
 }

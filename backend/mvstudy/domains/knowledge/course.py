@@ -43,12 +43,21 @@ def ask_course(session, actor, params):
     if "class_id" in params and not any(c["class_id"] == class_id for c in actor["classes"]):
         raise QuestionError("not_found", "班级不存在或不在可读范围。", 404)
     if "file_id" in params:
+        # Q1 不编造图像解释：文件不可读 404，可读但本接口不提供图像讲解时 503。
+        # 视觉能力走正式的 /api/images/understand（带身份授权），
+        # 这与 tests/test_assistant_tools.py 的既有契约一致。
         file_id = params["file_id"]
         if not isinstance(file_id, str) or not read_file(session, actor, file_id):
             raise QuestionError("not_found", "文件不存在或不可读。", 404)
         raise QuestionError("service_unavailable", "图像讲解尚未接入。", 503)
 
-    result = answer_question(params["question"], _materials(session, actor, case_id, version), actor)
+    result = answer_question(
+        params["question"],
+        _materials(session, actor, case_id, version),
+        actor,
+        case_id=case_id,
+        version=version,
+    )
     event = make_answer_event(result, actor, f"question.answered:{uuid4().hex}",
                               class_id=class_id or "", occurred_at=datetime.now(timezone.utc).isoformat())
     record_event({**event, "case_id": case_id, "version": version}, session)

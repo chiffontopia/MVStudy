@@ -76,8 +76,8 @@
 
 1. **MNIST 误判**：3B 小模型把 28×28 手写数字 5 误读成数学求和符号；留痕如实保留、不修改回答。
    看图回答有能力边界，不可当可靠事实来源。
-2. **标注图用原图**：COCO 用真实原图、未叠加实例掩码（144MB 标注文件未下载）；
-   当前验证的是原图理解，非掩码叠加理解。
+2. **标注图用原图**：COCO 原图那条验证的是原图理解（见下方"会议反馈补齐"，
+   标注可视化理解已另行补做，留痕在 `annotated_eval_report.md`）。
 3. **题目性质**：40 题评测集与补齐习题/答案均为项目组围绕真实正文构造，非课程方 gold set；
    对外不得声称是课程方标注评测结果。评测口径为 7 类知识点各 5 + 无依据 5（规格要求讲义/代码/习题/
    无依据每类 ≥5，数量达标但分类口径不同，代码类因缺件未单列）。
@@ -87,3 +87,59 @@
 - `python -m pytest backend/mvstudy/domains/ -q`：257 passed，知识域 54 passed，无回归。
 - 新增测试：`test_visual_adapter.py`(5) `test_run_image_eval.py`(2) 及图像落库断言更新。
 - 三方案文本评测仍为语义 35/35、关键词 31/35、哈希 28/35（见 `data/eval_report.md`）。
+
+## 会议反馈补齐（2026-12-21，基于 main 最新架构重做）
+
+会议提出三个验收缺口，逐条补齐。注意：PR #41 合并后 main 的 Q1 已被重构
+（新增 `course.py` + `ask_course` 数据库驱动），本轮改动**基于 main 最新代码重做**，
+未覆盖别人重构的正式问答路径。
+
+1. **正式接口没接视觉模型**：
+   - `course.py` 带 `file_id` 时不再抛 503，改为读出已授权文件字节交本地视觉模型理解；
+     缺模型/推理失败如实返回 `insufficient_evidence`，不伪装 503、不编造。
+   - 新增 `POST /api/images/understand` 路由（默认本地 Qwen2.5-VL，可注入替身）。
+   - 修复 `visual_adapter.load()`：CPU 上改 bfloat16 整体加载，避免
+     `device_map="auto"` 把 `lm_head` offload 到 meta device 导致 `KeyError: 'lm_head.weight'`。
+   - 补 `test_course_vision.py`（3）`test_visual_route.py`（5）。
+
+2. **正式问答仍用关键词检索**：
+   - `service.py` 默认 `retriever="semantic"`，复用 31 号票验证过的 `SemanticEmbedder`；
+     关键词保留为可显式指定的降级路径；结果带 `retriever` 字段留痕。
+   - 新增 `semantic_service.py`（懒加载 + 进程内缓存 + 权限过滤），
+     `answer_events.answer_with_event` 透传 retriever。
+   - 补 `test_semantic_service.py`（6）；老测试显式指定 keyword 保持原语义。
+
+3. **标注图没真正验证**：
+   - 用 COCO val2017 官方 segmentation 在 #470924 图上叠加 55 个实例掩码生成标注可视化图
+     （`build_annotated_sample.py`），本地视觉模型看图回答正确识别被高亮物体（person/pizza/chair 等）。
+   - 留痕 `data/annotated_eval_report.md`；`image_understanding.py` 的标注图样本改指向该图。
+   - 补 `test_build_annotated_sample.py`（2）。
+
+测试证据（Python 3.13、`.venv`、`PYTHONPATH=backend`）：知识域 70 passed，无回归。
+
+## 6 号评审修复（2026-12-22，暂不合并 PR #42）
+
+1. **正式问答无模型降级**：
+   - `semantic_service.get_embedder()` 捕获模型加载失败，抛 `SemanticModelUnavailable`；
+     `service._retrieve()` 自动降级关键词检索，结果带实际 `retriever` 留痕，不打 500/503。
+   - `SemanticEmbedder` 默认 `local_files_only=True` + 加载期间 `HF_HUB_OFFLINE=1`：
+     本地有缓存即离线加载，无缓存立刻失败降级，避免正式问答被 huggingface.co
+     元数据 HEAD 请求重试拖成 503（实测曾卡 5 分钟）。
+2. **跨案例及版本索引缓存**：
+   - 缓存键由 `id(materials)` 改为「model_id + case_id + version + 可见材料内容 SHA256 指纹」，
+     并设上限 32；C1 每次请求现造生成器，旧键会跨案例/版本/权限串索引。
+   - `course.py` 显式传 `case_id/version` 给检索层。
+3. **图片接口身份授权**：
+   - `POST /api/images/understand` 改从 `g.current_actor`（JWT 注入）取身份，未登录 401、
+     缺 `case.read` 403、请求体伪造 `actor/role_id/permissions` 400。
+   - Q1 的 `file_id` 分支恢复 503 契约（不编造图像解释），与既有
+     `tests/test_assistant_tools.py` 保持一致；视觉能力走正式视觉接口。
+4. **接入新版 C1 案例材料**：
+   - 新增独立命令 `seed_course_cases.py`：把 2 号三份材料 + 项目组补充讲义/习题/答案
+     经 F1 导入 C1（15 案例 × 4 材料 = 60 份，45 course + 15 staff），幂等；
+     不改 `cases/seed.py` 的 demo-edge 测试种子，不破坏既有集成测试。
+
+验证证据：
+- `tests/test_assistant_tools.py`（正式 Flask + PostgreSQL 16）：**9 passed**。
+- `backend/mvstudy/domains/`：**331 passed, 1 skipped**。
+- C1 真实案例导入冒烟：15 案例导入成功；学生检索不命中 staff 答案，教师可命中。
