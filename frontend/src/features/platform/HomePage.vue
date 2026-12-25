@@ -1,17 +1,67 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { RouterLink, useRouter } from "vue-router";
+import {
+  ApiError,
+  fetchHome,
+  type AdminHomeMetrics,
+  type HomeMetrics,
+  type StudentHomeMetrics,
+  type TeacherHomeMetrics,
+} from "./api";
+import AdminHome from "./AdminHome.vue";
+import StudentHome from "./StudentHome.vue";
+import TeacherHome from "./TeacherHome.vue";
 import { currentActor, roleLabel, signOut } from "./session";
 
 const router = useRouter();
 const actor = computed(() => currentActor.value);
-const canManageUsers = computed(() => actor.value?.permissions.includes("admin.users") ?? false);
-const canManageRoles = computed(() => actor.value?.permissions.includes("admin.roles") ?? false);
+const canManageUsers = computed(
+  () => actor.value?.permissions.includes("admin.users") ?? false,
+);
+const canManageRoles = computed(
+  () => actor.value?.permissions.includes("admin.roles") ?? false,
+);
+
+const home = ref<HomeMetrics | null>(null);
+const loading = ref(true);
+const homeError = ref("");
+
+const studentData = computed<StudentHomeMetrics | null>(() =>
+  home.value?.role_id === "student" ? home.value : null,
+);
+const teacherData = computed<TeacherHomeMetrics | null>(() =>
+  home.value?.role_id === "teacher" ? home.value : null,
+);
+const adminData = computed<AdminHomeMetrics | null>(() =>
+  home.value?.role_id === "admin" ? home.value : null,
+);
 
 function handleSignOut(): void {
   signOut();
   void router.replace({ path: "/login" });
 }
+
+async function loadHome(): Promise<void> {
+  loading.value = true;
+  homeError.value = "";
+  try {
+    home.value = await fetchHome();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      handleSignOut();
+      return;
+    }
+    homeError.value =
+      error instanceof ApiError ? error.message : "首页数据加载失败，请稍后重试。";
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(() => {
+  void loadHome();
+});
 </script>
 
 <template>
@@ -23,6 +73,20 @@ function handleSignOut(): void {
       </div>
       <button type="button" class="ghost" @click="handleSignOut">退出登录</button>
     </header>
+
+    <section v-if="loading" class="card">正在加载首页数据…</section>
+    <section v-else-if="homeError" class="card error-card">
+      <p>{{ homeError }}</p>
+      <button type="button" class="ghost" @click="loadHome">重试</button>
+    </section>
+    <template v-else>
+      <StudentHome v-if="studentData" :data="studentData" />
+      <TeacherHome v-else-if="teacherData" :data="teacherData" />
+      <AdminHome v-else-if="adminData" :data="adminData" />
+      <section v-else class="card">
+        <p class="empty">当前角色暂无首页指标。</p>
+      </section>
+    </template>
 
     <section class="card">
       <h2>所属班级</h2>
@@ -61,16 +125,12 @@ function handleSignOut(): void {
         <RouterLink to="/reviews">代码评审</RouterLink>
       </div>
     </section>
-
-    <p class="note">
-      案例、任务与成绩计数将在 32 号票接入 P1 后显示；本页当前展示票 01 的身份结果。
-    </p>
   </main>
 </template>
 
 <style scoped>
 .home {
-  max-width: 640px;
+  max-width: 720px;
   margin: 0 auto;
   padding: 32px 24px 48px;
 }
@@ -106,6 +166,15 @@ h1 {
   padding: 18px 20px;
   margin-bottom: 14px;
 }
+.error-card {
+  border-color: #fecdca;
+  background: #fef3f2;
+  color: #b42318;
+  font-size: 13px;
+}
+.error-card p {
+  margin: 0 0 10px;
+}
 h2 {
   margin: 0 0 10px;
   font-size: 14px;
@@ -138,11 +207,5 @@ ul {
 }
 .links a:hover {
   background: #eff4ff;
-}
-.note {
-  margin: 20px 0 0;
-  color: #98a2b3;
-  font-size: 12px;
-  line-height: 1.7;
 }
 </style>

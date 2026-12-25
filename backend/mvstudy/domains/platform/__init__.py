@@ -8,6 +8,7 @@ from .files import (
     FileTooLarge, InvalidFile, create_file, file_transaction, file_upload_limit,
     read_bytes, read_file, safe_name,
 )
+from .home import build_home
 from .identity import AuthError, load_current_actor, login
 from .models import ClassMember, File, Role, SchoolClass, User
 
@@ -20,6 +21,7 @@ __all__ = [
     "Role",
     "SchoolClass",
     "User",
+    "build_home",
     "class_exists",
     "create_file",
     "file_transaction",
