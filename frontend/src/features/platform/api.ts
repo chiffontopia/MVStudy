@@ -130,3 +130,83 @@ export function updateRole(roleId: string, body: RolePatch): Promise<AdminRole> 
     body: JSON.stringify(body),
   });
 }
+
+/** P1：三种角色首页指标（字段与 docs/interfaces.md 一致）。 */
+export type StudentHomeMetrics = {
+  role_id: "student";
+  case_count: number;
+  assignment_count: number;
+  to_submit: number;
+};
+
+export type TeacherHomeMetrics = {
+  role_id: "teacher";
+  case_count: number;
+  pending_grades: number;
+  active_students: number;
+};
+
+export type AdminHomeMetrics = {
+  role_id: "admin";
+  user_count: number;
+  case_count: number;
+  running_runs: number;
+  open_assignments: number;
+};
+
+export type HomeMetrics = StudentHomeMetrics | TeacherHomeMetrics | AdminHomeMetrics;
+
+export function fetchHome(): Promise<HomeMetrics> {
+  return request<HomeMetrics>("/home");
+}
+
+/** 教师端展示“我发布的任务”列表（只读）。 */
+export type AssignmentSummary = {
+  assignment_id: string;
+  class_id: string;
+  case_id: string;
+  version: number;
+  kind: string;
+  title: string;
+  instructions: string;
+  due_at: string;
+};
+
+export function listAssignments(): Promise<{ items: AssignmentSummary[] }> {
+  return request<{ items: AssignmentSummary[] }>("/assignments");
+}
+
+/** H1：管理员健康检查（6 号提供）。 */
+export type HealthService = { name: string; status: string };
+export type HealthReport = { status: "ok" | "degraded"; services: HealthService[] };
+
+export function fetchHealth(): Promise<HealthReport> {
+  return request<HealthReport>("/admin/health");
+}
+
+/** 前端展示用的健康状态：把 200/503/403/网络失败分开，任何异常都不等于“正常”。 */
+export type HealthView =
+  | { kind: "loading" }
+  | { kind: "ok"; services: HealthService[] }
+  | { kind: "degraded"; services: HealthService[] }
+  | { kind: "down" }
+  | { kind: "forbidden" }
+  | { kind: "unknown"; reason: string };
+
+export async function loadHealth(): Promise<HealthView> {
+  try {
+    const report = await fetchHealth();
+    if (report.status === "ok") {
+      return { kind: "ok", services: report.services };
+    }
+    return { kind: "degraded", services: report.services };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.status === 503) return { kind: "down" };
+      if (error.status === 403) return { kind: "forbidden" };
+      if (error.status === 401) return { kind: "unknown", reason: "登录状态已失效，请重新登录。" };
+      return { kind: "unknown", reason: error.message };
+    }
+    return { kind: "unknown", reason: "网络异常，无法读取健康状态。" };
+  }
+}

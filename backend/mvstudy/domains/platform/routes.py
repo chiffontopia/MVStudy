@@ -30,6 +30,7 @@ from .files import (
     read_file,
     safe_name,
 )
+from .home import build_home
 from .identity import AuthError, login as login_use_case
 
 platform_api = Blueprint("platform", __name__, url_prefix="/api")
@@ -79,6 +80,18 @@ def me_view():
     if actor is None:
         return _error("unauthenticated", "请先登录。", 401)
     return jsonify(actor)
+
+
+@platform_api.get("/home")
+def home_view():
+    actor = _actor()
+    if actor is None:
+        return _error("unauthenticated", "请先登录。", 401)
+    session = _session()
+    try:
+        return jsonify(build_home(session, actor)), 200
+    finally:
+        session.close()
 
 
 @platform_api.get("/classes/<class_id>/members")

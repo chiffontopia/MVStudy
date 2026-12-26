@@ -1,6 +1,6 @@
-# 平台基础：身份、权限、班级与受控文件（01、10、11 号票）
+# 平台基础：身份、权限、班级与受控文件（01、10、11、32 号票）
 
-本域提供 U1 登录、U2 当前身份、U3/U4 管理接口、U5 班级名册、F1 受控文件，并交付全平台共用的应用工厂、Alembic 迁移入口与幂等开发种子。P1 归 32 号票。
+本域提供 U1 登录、U2 当前身份、U3/U4 管理接口、U5 班级名册、F1 受控文件与 P1 三类首页指标，并交付全平台共用的应用工厂、Alembic 迁移入口与幂等开发种子。
 
 ## 前置条件
 
@@ -245,7 +245,30 @@ printf 'hello mvstudy\n' > /tmp/t.txt
 | `load_current_actor(session, user_id)` | `identity.py` | 组装 U2 结构；停用或不存在返回 `None` |
 | `list_members(session, actor, class_id, relation)` | `classes.py` | 返回名册项；无权限返回 `None` |
 | `create_file(...)` / `read_bytes(...)` | `files.py` | F1 写入与内部读取，详见上一节 |
+| `build_home(session, actor)` | `home.py` | P1 首页指标聚合，只读，按角色分派；见下一节 |
+
+## P1 首页指标（32 号票）
+
+`GET /api/home`：需登录（未登录 401 `unauthenticated`），不接受任何查询参数，按当前身份返回：
+
+| 角色 | 响应字段 |
+|---|---|
+| student | `role_id`, `case_count`, `assignment_count`, `to_submit` |
+| teacher | `role_id`, `case_count`, `pending_grades`, `active_students` |
+| admin | `role_id`, `user_count`, `case_count`, `running_runs`, `open_assignments` |
+
+口径与数据来源：
+
+- `case_count`：`cases` 连接当前版本的 `case_versions` 计数；无 `case.read` 权限返回 0。
+- `assignment_count` / `to_submit`：`teaching.list_assignments` 返回本人应交任务；`to_submit` 为 `submissions.list_latest_submissions` 无任何版本的条数。
+- `pending_grades`：对本人可见的每个任务调用 `teaching.get_gradebook`，统计 `status == "pending"` 的行。
+- `active_students`：只读查询 `learning_events` 并 JOIN `class_members`（`relation='student'`），限本人任教班级、近 7 日、按 `user_id` 去重。
+- `running_runs`：只读查询 `runs.status IN ('queued', 'running')`。
+- `open_assignments`：`assignments.published_at <= now()` 且 `due_at > now()`。
+- 管理员健康状态不在 P1 中：前端另调 6 号的 `GET /api/admin/health`（H1），需要 `admin` 角色与 `admin.health` 权限。
+
+本票不新增表、不新增迁移，也不修改 U1/U2/U5 契约。
 
 ## 本票边界
 
-不含：三类首页指标（P1，32 号票）。F1 已由 11 号票交付，U3/U4 已由 10 号票交付；跨资源的下载授权（材料、运行产物、提交附件）由 2/3/9 号在各自接口内完成。前端图形界面的登录跳转、刷新恢复与管理页操作需人工点验，自动化只覆盖构建与接口。
+P1 三类首页指标已由 32 号票交付（见上一节）。F1 已由 11 号票交付，U3/U4 已由 10 号票交付；跨资源的下载授权（材料、运行产物、提交附件）由 2/3/9 号在各自接口内完成。前端图形界面的登录跳转、刷新恢复与管理页操作需人工点验，自动化只覆盖构建与接口。
