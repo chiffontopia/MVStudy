@@ -30,7 +30,7 @@ def assignment(session, assignment_id, *, student_id=None, lock=False):
     if lock:
         # The fixed roster row is the serialization point for concurrent submissions.
         row = _query(session, """
-            SELECT a.assignment_id, a.class_id, a.due_at
+            SELECT a.assignment_id, a.class_id, a.due_at, a.allow_late, a.allow_resubmit_after_grade
             FROM assignments a JOIN assignment_recipients r USING (assignment_id)
             WHERE a.assignment_id = :aid AND r.student_id = :uid
             FOR UPDATE OF r FOR SHARE OF a
@@ -49,3 +49,9 @@ def is_recipient(session, assignment_id, student_id):
     return _query(session, """
         SELECT 1 FROM assignment_recipients WHERE assignment_id = :aid AND student_id = :uid
     """, aid=assignment_id, uid=student_id).first() is not None
+
+
+def is_graded(session, submission_id):
+    return _query(session, """
+        SELECT 1 FROM grades WHERE submission_id = :sid
+    """, sid=submission_id).first() is not None

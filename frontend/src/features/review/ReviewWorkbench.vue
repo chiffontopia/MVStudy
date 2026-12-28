@@ -4,7 +4,7 @@ import { RouterLink, routeLocationKey } from 'vue-router'
 import { currentActor } from '../platform'
 import SubmissionDiff from './SubmissionDiff.vue'
 import ReviewSubmissionPicker from './ReviewSubmissionPicker.vue'
-import { fetchReview, reviewSource, reviewSubmission, type Review, type ReviewLanguage } from './api'
+import { fetchReview, reviewSource, reviewSubmission, type Review, type ReviewLanguage, type SubmissionTarget } from './api'
 
 const props = defineProps<{ authenticated?: boolean; embedded?: boolean }>()
 const route = inject(routeLocationKey, null)
@@ -12,11 +12,12 @@ const hasSelection = computed(() => props.authenticated && route &&
   ('submission_id' in route.query || 'file_id' in route.query))
 const mayReview = computed(() => currentActor.value?.role_id === 'teacher' &&
   currentActor.value.permissions.includes('grade.write'))
-const target = computed(() => {
+const target = computed<SubmissionTarget | null>(previous => {
   if (!hasSelection.value || !route || !mayReview.value) return null
   const { submission_id, file_id } = route.query
   if (typeof submission_id !== 'string' || typeof file_id !== 'string') return null
   if (![submission_id, file_id].every(id => /^[A-Za-z0-9_-]+$/.test(id))) return null
+  if (previous?.submission_id === submission_id && previous.file_id === file_id) return previous
   return { submission_id, file_id }
 })
 const lookupId = ref('')
@@ -136,17 +137,18 @@ function restoreReview() {
 
 <template>
   <div :class="embedded ? 'embedded-review' : 'shell'">
-    <aside v-if="!embedded" class="rail"><div class="brand">知</div><div class="rail-icon active">⌘</div><div class="rail-icon">▤</div><div class="rail-icon">⚙</div><div class="avatar">助</div></aside>
     <component :is="embedded ? 'section' : 'main'">
-      <header v-if="!embedded"><div><div class="eyebrow">TEACHING ASSISTANT / TASK 07</div><h1>代码智能评审</h1><p>静态建议与代码变化检查 · 学生代码不会在此运行</p></div><RouterLink v-if="authenticated" class="badge" to="/">返回首页</RouterLink><span v-else class="badge">本地演示</span></header>
+      <header v-if="!embedded">
+        <h1>代码评审</h1>
+        <span class="scope" v-if="!authenticated">本地演示</span>
+      </header>
       <ReviewSubmissionPicker v-if="authenticated && mayReview" :key="currentActor?.user_id" />
       <div v-if="hasSelection && !target" class="notice error" role="alert">
         {{ mayReview ? '作业链接不完整，请从批改页重新选择版本和文件。' : '当前账号无权评审作业。' }}
         <RouterLink :to="{ query: {} }">返回粘贴评审</RouterLink>
       </div>
-      <section v-if="!hasSelection && !embedded" class="stats"><article><span>评审模式</span><b>静态分析</b><small>不执行学生提交</small></article><article><span>检查维度</span><b>{{ details.checks }}</b><small>按所选语言检查</small></article><article><span>评审范围</span><b>本地检查</b><small>源码不发送给外部模型</small></article></section>
       <form v-if="authenticated && !hasSelection" class="review-lookup" @submit.prevent="restoreReview">
-        <label for="review-id">按编号找回评审</label>
+        <label for="review-id">查找历史评审</label>
         <div class="review-lookup-controls">
           <input id="review-id" v-model="lookupId" type="text" required placeholder="粘贴评审编号" />
           <button type="submit" :disabled="loading || !lookupId.trim()">查询</button>
@@ -158,7 +160,7 @@ function restoreReview() {
         </SubmissionDiff>
         <div v-else class="panel editor">
           <div class="panel-head">
-            <div><strong>提交代码</strong><small>{{ details.filename }}</small></div>
+            <div><strong>代码编辑器</strong><small>{{ details.filename }}</small></div>
             <label class="review-language">
               代码语言
               <select v-model="language" :disabled="loading" @change="clearError">
@@ -170,19 +172,23 @@ function restoreReview() {
           </div>
           <textarea ref="editor" v-model="source" :readonly="loading" wrap="off" spellcheck="false" aria-label="待评审代码" @input="clearError"></textarea>
           <div class="editor-foot">
-            <span>静态检查不会运行代码</span>
+            <span>{{ details.checks }}</span>
             <button type="button" :disabled="loading" @click="review">{{ loading ? '分析中…' : '开始评审' }}</button>
           </div>
         </div>
-        <div class="panel result"><div class="panel-head"><div><strong>评审结果</strong><small>仅供教学参考，由教师确认</small></div><span v-if="result && !isStale" class="count">{{ count }} 条</span></div>
+        <div class="panel result">
+          <div class="panel-head">
+            <div><strong>评审结果</strong><small>仅在本地静态分析，不执行代码</small></div>
+            <span v-if="result && !isStale" class="scope">规则版本 {{ result.rule_version }}</span>
+          </div>
           <div v-if="loading" class="notice" role="status">正在读取评审结果…</div>
           <div v-else-if="error" class="notice error" role="alert">{{ error }}</div>
           <div v-else-if="isStale" class="notice review-stale" role="status">
             <strong>代码或语言已修改。</strong> 请重新开始评审，查看当前版本的建议。
           </div>
-          <div v-else-if="!result" class="empty"><div class="spark">✦</div><b>等待开始评审</b><span>{{ target ? '点击“静态评审”检查选中的文件。' : '提交代码后，建议会显示在这里。' }}</span></div>
+          <div v-else-if="!result" class="empty"><svg width="44" height="44" fill="none" viewBox="0 0 40 40" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="5" width="28" height="30" rx="5"/><path d="M12 14h14m-14 6h9m-9 6h6m7 0 3 3 7-8"/></svg>{{ target ? '等待评审所选文件' : '开始评审后，可从这里定位到代码行' }}</div>
           <div v-else class="findings">
-            <div class="summary" role="status">{{ result.summary }} · 规则版本 {{ result.rule_version }}</div>
+            <div class="summary" role="status">{{ result.summary }}</div>
             <div v-if="authenticated" class="review-record-id">
               <span>评审编号</span>
               <code>{{ result.review_id }}</code>
@@ -224,41 +230,11 @@ function restoreReview() {
               <p>{{ finding.description }}</p>
               <small>{{ finding.suggestion }}</small>
             </article>
-            <div v-if="!count" class="notice">当前规则未发现建议。静态检查不能判断算法的运行结果。</div>
           </div>
         </div>
       </section>
-      <footer>助教工作台 <span>·</span> 代码仅用于静态文本检查，不会发送给外部模型或执行</footer>
     </component>
   </div>
 </template>
 
 <style scoped src="./review.css"></style>
-<style scoped>
-.review-lookup { display: grid; gap: 6px; margin-bottom: 16px; }
-.review-lookup label { font-size: 14px; font-weight: 600; }
-.review-lookup-controls { display: flex; flex-wrap: wrap; gap: 8px; }
-.review-lookup input { font: inherit; width: min(340px, 100%); border: 1px solid #767d8b; border-radius: 8px; padding: 8px; }
-.review-lookup input:focus-visible { outline: 2px solid #4b3cb0; outline-offset: 2px; }
-.review-record-id { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
-.review-record-id code { user-select: all; overflow-wrap: anywhere; }
-.review-record-id [role="status"] { color: #49566b; }
-.review-language { color: #34425a; font-size: .75rem; }
-.review-language select { min-height: 44px; margin-inline-start: 4px; border: 1px solid #767d8b; border-radius: 8px; background: #fff; color: inherit; font: inherit; padding-inline: 6px; }
-.review-language select:focus-visible, .editor textarea:focus-visible { outline: 2px solid #4b3cb0; outline-offset: -2px; }
-.editor textarea { white-space: pre; }
-.review-location-note { overflow-wrap: anywhere; color: #49566b; font-size: .8125rem; }
-.review-stale { margin: 16px; }
-.finding-top { align-items: center; flex-wrap: wrap; gap: 8px; }
-.finding-location { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; color: #49566b; }
-.review-copy, .review-line-link {
-  min-height: 44px;
-  padding: 6px 8px;
-  background: #f0efff;
-  color: #3d329b;
-  font-size: .8125rem;
-}
-.review-line-link { text-decoration: underline; text-underline-offset: 3px; }
-.review-copy:hover, .review-line-link:hover { background: #e4e0ff; }
-.review-copy:focus-visible, .review-line-link:focus-visible { outline: 2px solid #4b3cb0; outline-offset: 2px; }
-</style>

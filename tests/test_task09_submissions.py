@@ -2,6 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -229,11 +230,13 @@ def test_published_assignment_grade_round_trip(app):
         "class_id": "c1", "case_id": case_id, "version": 1, "kind": "experiment",
         "title": "实验", "instructions": "上传源码",
         "due_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+        "allow_late": True, "allow_resubmit_after_grade": True,
     })
     assert published.status_code == 201, published.json
     aid = published.json["assignment_id"]
     path = f"/api/assignments/{aid}"
-    assert client.get(path, headers=student).json["title"] == "实验"
+    task = client.get(path, headers=student).json
+    assert task["title"] == "实验" and task["allow_late"] is True and task["allow_resubmit_after_grade"] is True
 
     def gradebook():
         rows = client.get(path + "/gradebook", headers=teacher).json["items"]
@@ -279,6 +282,73 @@ def test_published_assignment_grade_round_trip(app):
         base = f"/api/submissions/{version}"
         for suffix in ("", "/grade", f"/files/{file_id}"):
             assert client.get(base + suffix, headers=peer).status_code == 404
+
+
+def test_teacher_can_change_rules_without_rewriting_prior_submissions(app):
+    client = app.test_client()
+    student = login(client)
+    teacher = login(client, "t01", "Teach@123")
+    other = login(client, "t02", "Teach@123")
+    task = f"/api/assignments/{DEMO_ASSIGNMENT}"
+    version, = client.get(task + "/submissions", headers=student).json["items"]
+    sid = version["submission_id"]
+    grade = f"/api/submissions/{sid}/grade"
+    previous_grade = client.get(grade, headers=student).json
+    assert previous_grade["score"] == 0 and previous_grade["status"] == "graded"
+    default = client.get(task, headers=student).json
+    assert default["allow_late"] is False and default["allow_resubmit_after_grade"] is True
+    assert "can_edit" not in default
+
+    assert client.patch(task, headers=student, json={"allow_late": True}).status_code == 403
+    assert client.patch(task, headers=other, json={"allow_late": True}).status_code == 404
+    with app.extensions["session_factory"].begin() as session:
+        session.execute(text("INSERT INTO class_members (class_id, user_id, relation) VALUES ('c1', 'u-t02', 'teacher')"))
+    assert client.get("/api/assignments", headers=other).json["items"] == []
+    assert DEMO_ASSIGNMENT in {
+        a["assignment_id"] for a in client.get("/api/assignments?scope=teaching&class_id=c1", headers=other).json["items"]
+    }
+    assert client.get(task, headers=other).json["can_edit"] is False
+    assert client.get(task + "/gradebook", headers=other).json["items"][0]["submission_id"] == sid
+    assert client.patch(task, headers=other, json={"allow_late": True}).status_code == 403
+
+    for invalid in [{"class_id": "c2"}, {"version": 2}, {"allow_late": "true"}, {"title": " "}, []]:
+        assert client.patch(task, headers=teacher, json=invalid).status_code == 400
+
+    # The latest version is graded, so disabling retries preserves a zero and rejects new work.
+    edited = client.patch(task, headers=teacher, json={
+        "title": "改期后的任务", "instructions": "交源码及结果图", "allow_resubmit_after_grade": False,
+    })
+    assert edited.status_code == 200 and edited.json["can_edit"] is True
+    assert edited.json["due_at"] == default["due_at"]
+    fid = upload(client, student, "revision.py", b"x = 2")
+
+    def attempt():
+        return submit(client, student, DEMO_ASSIGNMENT, (fid, "code"))
+
+    assert attempt().json["error"]["code"] == "resubmit_after_grade_forbidden"
+    with app.extensions["session_factory"].begin() as session:
+        session.execute(text("UPDATE assignments SET due_at = now() - interval '1 day' WHERE assignment_id = :aid"),
+                        {"aid": DEMO_ASSIGNMENT})
+    assert attempt().json["error"]["code"] == "deadline_passed"
+    assert client.patch(task, headers=teacher, json={"allow_late": True}).status_code == 200
+    assert attempt().json["error"]["code"] == "resubmit_after_grade_forbidden"
+    assert client.patch(task, headers=teacher, json={"allow_resubmit_after_grade": True}).status_code == 200
+    accepted = attempt()
+    assert accepted.status_code == 201 and accepted.json["revision"] == 2
+    opened = client.patch(task, headers=teacher, json={
+        "due_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(), "allow_late": False,
+    })
+    assert opened.status_code == 200 and attempt().json["revision"] == 3
+    current = client.get(task, headers=student).json
+    assert current["title"] == "改期后的任务" and current["allow_late"] is False
+    for key in ("assignment_id", "class_id", "case_id", "version", "kind"):
+        assert current[key] == default[key]
+    assert client.get(f"/api/submissions/{sid}", headers=student).json == version
+    assert client.get(grade, headers=student).json == previous_grade
+    assert len(client.get(task + "/gradebook", headers=teacher).json["items"]) == 1
+    with app.extensions["session_factory"].begin() as session:
+        session.execute(text("DELETE FROM class_members WHERE class_id = 'c1' AND user_id = 'u-t01'"))
+    assert client.patch(task, headers=teacher, json={"allow_late": True}).status_code == 404
 
 
 def test_grade_waits_for_inflight_resubmission(app):

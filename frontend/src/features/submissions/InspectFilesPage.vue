@@ -4,6 +4,7 @@ import { inspectFile, uploadWarning, type AttachmentReport } from "./api";
 
 type Selection = { name: string; report?: AttachmentReport; error?: string };
 const selections = ref<Selection[]>([]);
+const fileInput = ref<HTMLInputElement>();
 const reasons = {
   unsupported_type: "仅作为附件",
   source_too_large: "源码超过 512 KiB",
@@ -40,16 +41,14 @@ onBeforeUnmount(() => inspection?.abort());
 </script>
 
 <template>
-  <main class="inspection">
-    <RouterLink to="/">返回首页</RouterLink>
+  <main class="mv-page inspection">
     <h1>作业附件预检</h1>
     <p>支持检查 Python、C、Java 源码、ZIP 包和结果图。预检时每个附件最多 10 MiB，ZIP 最多 200 项、展开最多 50 MiB。</p>
-    <p>预检完成后，附件仍处于待提交状态。</p>
-    <label for="attachments">选择待提交附件</label>
-    <input id="attachments" type="file" multiple @change="selectFiles" />
+    <input ref="fileInput" type="file" hidden multiple @change="selectFiles" />
+    <button type="button" class="mv-btn" @click="fileInput?.click()">选择待提交附件</button>
 
     <ul v-if="selections.length" class="attachments" aria-live="polite">
-      <li v-for="(item, index) in selections" :key="index">
+      <li v-for="(item, index) in selections" :key="index" class="mv-card">
         <strong>{{ item.name }}</strong>
         <p v-if="item.error" class="error">{{ item.error }}</p>
         <template v-else-if="item.report">
@@ -72,32 +71,19 @@ onBeforeUnmount(() => inspection?.abort());
 </template>
 
 <style scoped>
-.inspection {
-  max-width: 760px;
-  margin: 0 auto;
-  padding: 32px 24px;
-}
-input {
-  display: block;
-  margin-top: 8px;
-  max-width: 100%;
-}
+.inspection > h1, .inspection > p { margin-bottom: 12px; }
 .attachments {
   padding-left: 0;
   list-style: none;
   overflow-wrap: anywhere;
 }
 .attachments > li {
-  background: white;
-  border: 1px solid #e2e6ec;
-  border-radius: 8px;
-  padding: 14px 18px;
   margin: 12px 0;
 }
 .attachments p {
   margin: 6px 0;
 }
 .error {
-  color: #a52621;
+  color: var(--danger);
 }
 </style>

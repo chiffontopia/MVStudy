@@ -126,15 +126,15 @@ function toggle() {
 <style scoped>
 .picker { margin-bottom: 18px; background: white; border: 1px solid #dde3ed; border-radius: 12px; }
 button, .open-submission { border: 0; border-radius: 8px; font: inherit; font-size: 14px; font-weight: 600; min-height: 44px; padding: 0 16px; cursor: pointer; }
-.choose-submission { display: flex; align-items: center; justify-content: space-between; width: 100%; background: transparent; color: #413597; }
+.choose-submission { display: flex; align-items: center; justify-content: space-between; width: 100%; background: transparent; color: var(--accent); }
 .choose-submission span { font-size: 20px; }
 .choices { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding: 6px 16px 16px; font-size: 14px; color: #34425a; }
 label { display: grid; flex: 1 1 145px; gap: 6px; min-width: 0; }
 label:first-child, label:last-of-type { flex-basis: 210px; }
 select { min-width: 0; width: 100%; height: 44px; border: 1px solid #8994aa; border-radius: 8px; color: inherit; background: white; padding: 0 8px; }
-.open-submission { display: inline-flex; align-items: center; background: #5144b8; color: white; text-decoration: none; }
+.open-submission { display: inline-flex; align-items: center; background: var(--accent); color: white; text-decoration: none; }
 :disabled { cursor: default; color: #58637a; background: #f2f4f8; }
 [role] { flex-basis: 100%; }
 [role="alert"] { color: #a83228; }
-:focus-visible { outline: 2px solid #4b3cb0; outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

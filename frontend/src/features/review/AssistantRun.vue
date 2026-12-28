@@ -116,11 +116,12 @@ async function download(id: string, label: string) {
         <p>使用课程登记的默认参数，仅上传实验图片。</p>
         <label>选择算法
           <select v-model="index" :disabled="busy">
-            <option v-for="(item, i) in algorithms" :key="i" :value="i">{{ item.name }} · v{{ item.algorithm_version }}</option>
+            <option v-for="(item, i) in algorithms" :key="i" :value="i">{{ item.name }} · 第 {{ item.algorithm_version }} 版</option>
           </select>
         </label>
-        <label>输入图片（PNG / JPEG）
+        <label class="study-upload">
           <input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="choose"/>
+          {{ file?.name || '选择图片（PNG / JPEG）' }}
         </label>
         <button class="study-action" :disabled="busy || !file">运行算法</button>
       </template>

@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from "vue";
-import { RouterLink } from "vue-router";
 import { ApiError, createRole, listRoles, updateRole, type AdminRole } from "./api";
 import PermissionNotes from "./PermissionNotes.vue";
-import { PERMISSION_CODES } from "./permission-notes";
+import { permissionNote, PERMISSION_CODES } from "./permission-notes";
 
 type Draft = { name: string; permissions: string[] };
 
@@ -107,13 +106,12 @@ onMounted(load);
 </script>
 
 <template>
-  <main class="page">
+  <main class="mv-page">
     <header>
       <div>
         <h1>角色权限</h1>
-        <p class="meta">调整功能权限码；班级范围仍由班内关系决定。</p>
+        <p class="meta">调整角色权限；班级范围仍由班内关系决定。</p>
       </div>
-      <RouterLink class="ghost" to="/">返回首页</RouterLink>
     </header>
 
     <p v-if="error" class="banner error">{{ error }}</p>
@@ -124,7 +122,7 @@ onMounted(load);
       <form class="form" @submit.prevent="submit">
         <label>
           角色键
-          <input v-model="form.role_id" required placeholder="assistant" autocomplete="off" />
+          <input v-model="form.role_id" required autocomplete="off" />
         </label>
         <label>
           显示名
@@ -139,7 +137,7 @@ onMounted(load);
             :checked="form.permissions.includes(code)"
             @change="toggleForm(code)"
           />
-          {{ code }}
+          {{ permissionNote(code).label }}
         </label>
       </div>
     </section>
@@ -170,7 +168,7 @@ onMounted(load);
             :checked="drafts[role.role_id].permissions.includes(code)"
             @change="toggleDraft(role.role_id, code)"
           />
-          {{ code }}
+          {{ permissionNote(code).label }}
         </label>
       </div>
     </section>
@@ -183,11 +181,7 @@ onMounted(load);
 </template>
 
 <style scoped>
-.page {
-  max-width: 880px;
-  margin: 0 auto;
-  padding: 32px 24px 48px;
-}
+
 header {
   display: flex;
   align-items: flex-start;
@@ -197,7 +191,7 @@ header {
 }
 h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: 26px;
   font-weight: 600;
 }
 .meta {
@@ -207,17 +201,6 @@ h1 {
 }
 .mono {
   font-family: Consolas, "Courier New", monospace;
-}
-.ghost {
-  display: inline-block;
-  padding: 7px 12px;
-  background: #fff;
-  border: 1px solid #d0d5dd;
-  border-radius: 6px;
-  color: #344054;
-  font-size: 13px;
-  text-decoration: none;
-  cursor: pointer;
 }
 .banner {
   margin: 0 0 14px;
@@ -234,9 +217,10 @@ h1 {
   color: #027a48;
 }
 .card {
+  overflow-x: auto;
   background: #fff;
-  border: 1px solid #e2e6ec;
-  border-radius: 10px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
   padding: 18px 20px;
   margin-bottom: 14px;
 }
@@ -270,7 +254,7 @@ button {
   padding: 8px 14px;
   border: none;
   border-radius: 6px;
-  background: #1d4ed8;
+  background: var(--accent);
   color: #fff;
   font-size: 13px;
   cursor: pointer;

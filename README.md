@@ -28,7 +28,7 @@
 | [04](docs/task-04-spec.md) | `teaching` | T1–T4 | 发布任务、固定应交名单、教师批改、成绩写入。 |
 | [05](docs/task-05-spec.md) | `knowledge` | Q1 | 课程切分、检索、带来源回答和图像材料讲解。 |
 | [06](docs/task-06-spec.md) | `assistant` | G1、H1 | 助教意图、追问、工具编排与健康探针；部署配置归 `deploy/`。 |
-| [07](docs/task-07-spec.md) | `review` | R1–R3 | 静态评审、差异、教师助教及独立入口的页面组装。 |
+| [07](docs/task-07-spec.md) | `review` | R1–R3 | 静态评审、差异、智能助教与独立评审页的组装。 |
 | [08](docs/task-08-spec.md) | `analytics` | E1–E3 | 事件去重、指标口径、班级统计及周报。 |
 | [09](docs/task-09-spec.md) | `submissions` | S1–S3 | 不可变提交、附件归属、源码读取及学生任务/成绩页。 |
 

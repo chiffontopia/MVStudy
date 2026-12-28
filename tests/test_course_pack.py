@@ -92,7 +92,7 @@ def test_repeat_keeps_current_version_and_files(course):
     result = install()
     assert result.returncode == 0, result.stderr
     assert set(Path(os.environ["FILE_STORAGE_DIR"]).rglob("*")) == files
-    assert client.get(url + "/1", headers=teacher).json == original
+    assert client.get(url + "/1", headers=teacher).json == {**original, "current_version": 2}
     assert client.get(url + "/2", headers=teacher).json["title"] == "修订版"
     assert client.get("/api/cases?q=修订版", headers=teacher).json["items"][0]["version"] == 2
 
