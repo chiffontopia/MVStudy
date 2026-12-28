@@ -4,6 +4,8 @@
 
 用[自制课程包](backend/mvstudy/domains/cases/course_v1/README.md)一次导入 15 个案例、75 份文件和版本绑定。运行在线实验时，除 Web 服务外还需启动[独立实验 worker](backend/mvstudy/domains/experiments/COURSE_ALGORITHMS.md)。同一数据库只启动一个调度器。[助教的五种工具与服务状态](backend/mvstudy/domains/assistant/README.md)说明了自然语言路由、授权范围和同一实验队列的用法。
 
+本机答辩从[整套平台部署与恢复](deploy/README.md)开始。首次执行 `python deploy/stack.py demo`，已有部署执行 `python deploy/stack.py up`。默认入口为 [127.0.0.1:18033](http://127.0.0.1:18033)。
+
 ## 文件放在哪里
 
 | 目录 | 放什么 |

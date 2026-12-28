@@ -1,0 +1,16 @@
+**
+!alembic.ini
+!migrations/**
+!backend/requirements.txt
+!backend/mvstudy/**
+!frontend/package*.json
+!frontend/src/**
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!deploy/nginx.conf
+!deploy/demo.py
+!deploy/volume.py
+**/__pycache__
+**/*.pyc
+**/.env*

@@ -1,0 +1,74 @@
+x-runtime: &runtime
+  DATABASE_URL: postgresql+psycopg://mvstudy:${MV_DB_PASSWORD:?}@db:5432/mvstudy
+  FILE_STORAGE_DIR: /data/files
+  MAX_CONTENT_LENGTH: "524288"
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  OPENAI_AGENTS_DISABLE_TRACING: "1"
+
+x-build: &build
+  context: ..
+  dockerfile: deploy/Dockerfile
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: mvstudy
+      POSTGRES_PASSWORD: ${MV_DB_PASSWORD:?}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mvstudy", "-d", "mvstudy", "-h", "127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: {<<: *build, target: api}
+    environment:
+      <<: *runtime
+      JWT_SECRET: ${MV_JWT_SECRET:?}
+      WEB_ORIGIN: http://127.0.0.1:${MV_PORT:?}
+    volumes: [files:/data/files]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  worker:
+    init: true
+    build: {<<: *build, target: worker}
+    environment: *runtime
+    volumes: [files:/data/files]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from mvstudy.db import build_engine; from mvstudy.domains.experiments import runner_online; import sys; sys.exit(not runner_online(build_engine().connect()))"]
+      interval: 20s
+      start_interval: 2s
+      start_period: 20s
+      timeout: 10s
+      retries: 3
+
+  web:
+    build: {<<: *build, target: web}
+    ports: ["127.0.0.1:${MV_PORT:?}:80"]
+    networks: [default, gateway]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/api/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+networks:
+  default: {internal: true}
+  gateway: {}
+
+volumes:
+  pgdata:
+  files:
