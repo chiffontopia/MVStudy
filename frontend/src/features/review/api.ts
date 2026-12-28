@@ -108,7 +108,7 @@ export type ReviewVersion = {
 }
 
 export async function reviewAssignments(signal: AbortSignal) {
-  return (await request<{ items: ReviewAssignment[] }>('/assignments', { signal })).items
+  return (await request<{ items: ReviewAssignment[] }>('/assignments?scope=teaching', { signal })).items
 }
 
 export async function reviewRoster(assignment: string, signal: AbortSignal) {
@@ -179,11 +179,19 @@ type ClassSummary = {
   class_id: string; as_of: string; submitted_pairs: number; assigned_pairs: number
   completion_rate: number | null; run_success_rate: number | null
   top_topics: { topic: string; count: number }[]
+  scores: { band: string; count: number }[]
 }
 
 export function classSummary(id: string, from: Date, to: Date, signal: AbortSignal) {
   const range = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() })
   return request<ClassSummary>('/classes/' + encodeURIComponent(id) + '/analytics?' + range, { signal })
+}
+
+export function weeklyReport(id: string, from: Date, to: Date, signal: AbortSignal) {
+  return request<{ class_id: string; summary: string; suggestions: string[]; metrics: ClassSummary }>(
+    '/classes/' + encodeURIComponent(id) + '/weekly-report',
+    { method: 'POST', body: JSON.stringify({ from, to }), signal },
+  )
 }
 
 export async function checkHealth() {

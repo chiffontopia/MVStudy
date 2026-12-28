@@ -1,15 +1,4 @@
-/**
- * C1（读）与 C2（写）的请求层。
- *
- * 这里只做三件事：拼 URL、带 Bearer 凭证、把后端的
- * `{"error": {code, message}}` 转成 ApiError。
- *
- * 一条边界：**前端不做授权判断**。学生看不到"答案"是因为后端不返回它，
- * 不是因为这里隐藏了按钮。凭证读取与错误类型复用 1 号 platform 域的公开入口，
- * 免得同一个概念在仓库里出现两个不同的类、调用方要 instanceof 两次。
- */
-
-import { ApiError, clearToken, getToken } from "../platform";
+import { ApiError, request } from "../platform";
 
 /** 页面只从本域的 api 入口取错误类型，不必知道它其实来自 platform。 */
 export { ApiError };
@@ -33,6 +22,8 @@ export type CaseMaterial = {
 };
 
 export type CaseDetail = CaseListItem & {
+  current_version: number;
+  can_publish: boolean;
   description: string;
   materials: CaseMaterial[];
   /** 14 号票：该版本绑定的登记算法。阅读版为空数组，详情页因此不显示启动入口。 */
@@ -88,39 +79,10 @@ export type PublishPayload = {
   level: string;
   description: string;
   materials: PublishMaterial[];
+  algorithms?: CaseDetail["algorithms"];
 };
 
 export type PublishResult = { case_id: string; version: number };
-
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (init.body !== undefined) headers.set("Content-Type", "application/json");
-  const token = getToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-
-  let response: Response;
-  try {
-    response = await fetch(`/api${path}`, { ...init, headers });
-  } catch {
-    throw new ApiError(0, "network_error", "无法连接服务，请确认后端已启动。");
-  }
-
-  const payload = (await response.json().catch(() => null)) as
-    | { error?: { code?: string; message?: string } }
-    | null;
-
-  if (!response.ok) {
-    // 与 platform 的 request 保持一致：凭证失效就清掉，避免界面卡在"已登录但全 401"。
-    if (response.status === 401) clearToken();
-    const error = payload?.error ?? {};
-    throw new ApiError(
-      response.status,
-      error.code ?? "unexpected_error",
-      error.message ?? "服务暂时不可用，请稍后再试。",
-    );
-  }
-  return payload as T;
-}
 
 export function listCases(params: CaseQuery = {}): Promise<{ items: CaseListItem[] }> {
   const query = new URLSearchParams();
@@ -150,11 +112,19 @@ export function readMaterial(
 }
 
 /** C2：在已有案例下发布下一个版本，版本号由服务端计算。 */
-export function publishVersion(caseId: string, body: PublishPayload): Promise<PublishResult> {
+export function publishVersion(
+  caseId: string, body: PublishPayload & { base_version?: number },
+): Promise<PublishResult> {
   return request<PublishResult>(`/cases/${encodeURIComponent(caseId)}/versions`, {
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+export function uploadMaterial(file: File, signal: AbortSignal): Promise<{ file_id: string }> {
+  const body = new FormData();
+  body.append("file", file);
+  return request("/files", { method: "POST", body, signal });
 }
 
 /** C2：新建案例并发布 v1；case_id 必须是小写字母/数字/连字符的 slug。 */

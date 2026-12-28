@@ -378,10 +378,11 @@ class CasesCatalogTest(unittest.TestCase):
 
     # ---- 12 号票：C2 新建与修订 ----
 
-    def upload(self, text: str, kind: str = "lecture", media_type: str = "text/markdown") -> str:
+    def upload(self, text: str, kind: str = "lecture", media_type: str = "text/markdown", *,
+               account: dict | None = None) -> str:
         response = self.client().post(
             "/api/files",
-            headers=self.auth(TEACHER),
+            headers=self.auth(account or TEACHER),
             data={"file": (BytesIO(text.encode("utf-8")), f"{kind}.md", media_type)},
             content_type="multipart/form-data",
         )
@@ -573,6 +574,47 @@ class CasesCatalogTest(unittest.TestCase):
             response = self.client().post("/api/cases/demo-edge/versions", headers=headers,
                                           json=self.payload(materials=[ref]))
             self.assertEqual(response.status_code, status, response.json)
+
+    def test_editor_publishes_from_latest_without_changing_old_materials(self):
+        editor = {"login": "a01", "password": "Admin@123"}
+        binding = [self.bound_algorithm()]
+        self.assertEqual(self.publish({**self.detail(TEACHER), "algorithms": binding}).status_code, 201)
+        old = self.detail(editor, 2)
+        self.assertTrue(old["can_publish"])
+        self.assertTrue(self.detail(TEACHER)["can_publish"])
+        self.assertFalse(self.detail(STUDENT)["can_publish"])
+        self.assertEqual(old["current_version"], 2)
+        replacement = self.upload("# 新讲义\n由案例维护者替换。", account=editor)
+        materials = [
+            {**item, "file_id": replacement} if item["kind"] == "lecture" else item
+            for item in old["materials"]
+        ]
+        body = {**old, "base_version": 2, "title": "修订实验", "materials": materials}
+        url = "/api/cases/demo-edge/versions"
+        headers = self.auth(editor)
+        published = self.client().post(url, headers=headers, json=body)
+        self.assertEqual(published.status_code, 201, published.json)
+        conflict = self.client().post(url, headers=headers, json=body)
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.json["error"]["code"], "stale_case_version")
+        self.assertEqual(self.detail(editor, 2), {**old, "current_version": 3})
+        revised = self.detail(editor, 3)
+        self.assertEqual(revised["algorithms"], binding)
+        self.assertEqual(revised["current_version"], 3)
+        self.assertEqual(revised["title"], "修订实验")
+        for actual, expected in zip(revised["materials"], materials, strict=True):
+            self.assertEqual(actual["file_id"], expected["file_id"])
+            self.assertEqual(actual["visibility"], expected["visibility"])
+        lecture = self.material_of(revised, "lecture")
+        new_content = self.client().get(
+            url + "/3/materials/" + lecture["material_id"], headers=self.auth(STUDENT)
+        ).json
+        self.assertEqual(new_content["sections"][0]["locator"], "新讲义")
+        answer = self.material_of(revised, "answer")
+        denied = self.client().get(
+            url + "/3/materials/" + answer["material_id"], headers=self.auth(STUDENT)
+        )
+        self.assertEqual(denied.status_code, 404)
 
     def test_publish_rejects_empty_materials_and_missing_fields(self):
         self.assertEqual(self.publish(self.payload(materials=[])).status_code, 400)

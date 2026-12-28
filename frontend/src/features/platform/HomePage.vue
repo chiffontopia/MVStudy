@@ -9,20 +9,16 @@ import {
   type StudentHomeMetrics,
   type TeacherHomeMetrics,
 } from "./api";
+import { permissionNote } from "./permission-notes";
 import AdminHome from "./AdminHome.vue";
 import StudentHome from "./StudentHome.vue";
 import TeacherHome from "./TeacherHome.vue";
-import { currentActor, roleLabel, signOut } from "./session";
+import { currentActor, signOut } from "./session";
 
 const router = useRouter();
 const actor = computed(() => currentActor.value);
-const canManageUsers = computed(
-  () => actor.value?.permissions.includes("admin.users") ?? false,
-);
-const canManageRoles = computed(
-  () => actor.value?.permissions.includes("admin.roles") ?? false,
-);
-
+const canGrade = computed(() => actor.value?.role_id === "teacher" && actor.value.permissions.includes("grade.write"));
+const canAnalyze = computed(() => actor.value?.permissions.includes("analytics.read") && ["teacher","admin"].includes(actor.value.role_id));
 const home = ref<HomeMetrics | null>(null);
 const loading = ref(true);
 const homeError = ref("");
@@ -65,147 +61,67 @@ onMounted(() => {
 </script>
 
 <template>
-  <main v-if="actor" class="home">
-    <header>
-      <div>
-        <h1>{{ actor.display_name }}</h1>
-        <p class="meta">{{ roleLabel(actor.role_id) }} · {{ actor.user_id }}</p>
+  <main v-if="actor" class="mv-page dashboard">
+    <header class="home-heading">
+      <h1>{{ actor.role_id === 'teacher' ? '教学概览' : actor.role_id === 'admin' ? '平台概览' : '学习概览' }}</h1>
+      <div class="home-actions">
+        <RouterLink v-if="canAnalyze" class="mv-btn" to="/assistant?tab=stats">班级学情与周报</RouterLink>
+        <RouterLink v-if="canGrade" class="mv-btn primary" to="/teacher/assignments?new=1">
+          <svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 10h14M10 3v14"/></svg>
+          发布任务
+        </RouterLink>
+        <RouterLink v-if="actor.permissions.includes('submission.write')" class="mv-btn" to="/submissions/inspect-files">作业附件预检</RouterLink>
+        <RouterLink v-if="actor.permissions.includes('admin.roles')" class="mv-btn" to="/admin/roles">角色权限</RouterLink>
+        <RouterLink v-if="actor.permissions.includes('admin.users')" class="mv-btn primary" to="/admin/users">用户管理</RouterLink>
       </div>
-      <button type="button" class="ghost" @click="handleSignOut">退出登录</button>
     </header>
-
-    <section v-if="loading" class="card">正在加载首页数据…</section>
-    <section v-else-if="homeError" class="card error-card">
+    <section v-if="loading" class="mv-card" role="status">正在加载首页数据…</section>
+    <section v-else-if="homeError" class="mv-card error-card" role="alert">
       <p>{{ homeError }}</p>
-      <button type="button" class="ghost" @click="loadHome">重试</button>
+      <button type="button" class="mv-btn" @click="loadHome">重试</button>
     </section>
-    <template v-else>
-      <StudentHome v-if="studentData" :data="studentData" />
-      <TeacherHome v-else-if="teacherData" :data="teacherData" />
-      <section v-else-if="actor.role_id !== 'admin'" class="card">
-        <p class="empty">当前角色暂无首页指标。</p>
-      </section>
-    </template>
+    <StudentHome v-else-if="studentData" :data="studentData" />
+    <TeacherHome v-else-if="teacherData" :data="teacherData" />
     <AdminHome v-if="actor.role_id === 'admin'" :data="adminData" />
-
-    <section class="card">
-      <h2>所属班级</h2>
-      <ul v-if="actor.classes.length">
-        <li v-for="item in actor.classes" :key="item.class_id">
-          {{ item.class_id }}（{{ item.relation === "teacher" ? "任教" : "在读" }}）
-        </li>
-      </ul>
-      <p v-else class="empty">暂无班级</p>
-    </section>
-
-    <section class="card">
-      <h2>功能权限</h2>
-      <ul v-if="actor.permissions.length">
-        <li v-for="code in actor.permissions" :key="code">{{ code }}</li>
-      </ul>
-      <p v-else class="empty">暂无授权</p>
-    </section>
-
-    <section v-if="canManageUsers || canManageRoles" class="card">
-      <h2>管理入口</h2>
-      <div class="links">
-        <RouterLink v-if="canManageUsers" to="/admin/users">用户管理</RouterLink>
-        <RouterLink v-if="canManageRoles" to="/admin/roles">角色权限</RouterLink>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2>学习工具</h2>
-      <div class="links">
-        <RouterLink v-if="actor.permissions.includes('case.read')" to="/cases">课程案例</RouterLink>
-        <RouterLink v-if="actor.permissions.includes('submission.write')" to="/student/assignments">我的任务</RouterLink>
-        <RouterLink v-if="actor.permissions.includes('submission.write')" to="/submissions/inspect-files">作业附件预检</RouterLink>
-        <RouterLink to="/assistant">智能助教</RouterLink>
-        <RouterLink v-if="actor.role_id === 'teacher'" to="/teacher/assistant">教师助教</RouterLink>
-        <RouterLink to="/reviews">代码评审</RouterLink>
-      </div>
-    </section>
+    <details class="mv-card profile">
+      <summary>我的账号与权限</summary>
+      <dl>
+        <dt>用户编号</dt><dd>{{ actor.user_id }}</dd>
+        <dt>所属班级</dt><dd>{{ actor.classes.map(c => c.class_id + (c.relation === 'teacher' ? '（任教）' : '（在读）')).join('、') || '暂无班级' }}</dd>
+        <dt>功能权限</dt><dd>{{ actor.permissions.map(code => permissionNote(code).label).join('、') || '暂无授权' }}</dd>
+      </dl>
+    </details>
   </main>
 </template>
 
-<style scoped>
-.home {
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 32px 24px 48px;
+<style>
+.dashboard { display:grid; gap:20px; }
+.home-heading, .home-actions, .dashboard .section-head, .dashboard .error-card {
+  display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;
 }
-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 24px;
-}
-h1 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 600;
-}
-.meta {
-  margin: 4px 0 0;
-  color: #667085;
-  font-size: 13px;
-}
-.ghost {
-  padding: 7px 12px;
-  background: #fff;
-  border: 1px solid #d0d5dd;
-  border-radius: 6px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.card {
-  background: #fff;
-  border: 1px solid #e2e6ec;
-  border-radius: 10px;
-  padding: 18px 20px;
-  margin-bottom: 14px;
-}
-.error-card {
-  border-color: #fecdca;
-  background: #fef3f2;
-  color: #b42318;
-  font-size: 13px;
-}
-.error-card p {
-  margin: 0 0 10px;
-}
-h2 {
-  margin: 0 0 10px;
-  font-size: 14px;
-  font-weight: 600;
-  color: #344054;
-}
-ul {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 14px;
-  line-height: 1.9;
-}
-.empty {
-  margin: 0;
-  color: #98a2b3;
-  font-size: 13px;
-}
-.links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.links a {
-  padding: 8px 14px;
-  border: 1px solid #d0d5dd;
-  border-radius: 6px;
-  color: #1d4ed8;
-  font-size: 13px;
-  text-decoration: none;
-}
-.links a:hover {
-  background: #eff4ff;
+.home-actions { justify-content:flex-start; gap:10px; }
+.dashboard .metrics { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:16px; }
+.dashboard .metric { display:grid; grid-template-columns:1fr auto; align-items:center; padding:18px 22px; color:inherit; text-decoration:none; }
+.dashboard .metric:is(a):hover { border-color:#99b8f7; box-shadow:0 4px 18px #19459409; }
+.dashboard .metric .label { color:var(--muted); font-size:14px; }
+.dashboard .metric .value { font-size:30px; font-weight:650; grid-row:2; font-variant-numeric:tabular-nums; }
+.dashboard .metric svg { grid-column:2; grid-row:1/3; width:42px; padding:10px; background:var(--soft); color:var(--accent); border-radius:12px; }
+.dashboard .metric:nth-child(2) svg { color:#ab571b; background:#fff2e2; }
+.dashboard .metric:nth-child(3) svg { color:#117966; background:#e1f5f0; }
+.dashboard .section-head { margin-bottom:16px; font-size:14px; }
+.dashboard .section-head a { text-decoration:none; }
+.dashboard .muted, .dashboard .empty { font-size:14px; color:var(--muted); }
+.dashboard .error, .dashboard .error-card { color:var(--danger); }
+.dashboard .profile { padding:15px 22px; font-size:14px; color:var(--muted); }
+.profile dl { display:grid; grid-template-columns:80px minmax(0,1fr); gap:10px; margin:16px 0 4px; }
+.profile dd { margin:0; color:var(--ink); overflow-wrap:anywhere; }
+@media(max-width:760px) {
+  .dashboard { gap:14px; }
+  .dashboard .metrics { gap:8px; }
+  .dashboard .metric { padding:14px 8px; text-align:center; grid-template-columns:1fr; }
+  .dashboard .metric .value { font-size:24px; }
+  .dashboard .metric .label { font-size:13px; }
+  .dashboard .metric svg { display:none; }
+  .dashboard .admin-metrics { grid-template-columns:1fr 1fr; grid-auto-flow:row; }
 }
 </style>

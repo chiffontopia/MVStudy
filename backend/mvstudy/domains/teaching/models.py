@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
-from sqlalchemy import DateTime, ForeignKey, Numeric, Text, func
+from sqlalchemy import DateTime, ForeignKey, Numeric, Text, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column
 from mvstudy.db import Base
 
@@ -21,6 +21,8 @@ class Assignment(Base):  #作业任务
     title: Mapped[str] = mapped_column(Text, nullable=False)
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    allow_late: Mapped[bool] = mapped_column(server_default=false())
+    allow_resubmit_after_grade: Mapped[bool] = mapped_column(server_default=true())
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     reference_file_id: Mapped[str | None] = mapped_column(ForeignKey("files.file_id", name="fk_assignments_ref_file"), nullable=True)
 

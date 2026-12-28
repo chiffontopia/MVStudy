@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
-import { currentActor, roleLabel } from '../platform'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { currentActor } from '../platform'
 import { listCases, type CaseListItem } from '../cases'
 import { assistantFailure, checkHealth } from './api'
 import CourseQuestion from './CourseQuestion.vue'
@@ -9,12 +9,11 @@ import AssistantRun from './AssistantRun.vue'
 import ClassAnalytics from './ClassAnalytics.vue'
 import ReviewWorkbench from './ReviewWorkbench.vue'
 
-const props = defineProps<{ teacherMode?: boolean }>()
+const router = useRouter()
 const route = useRoute()
 const actor = currentActor
-const allowed = computed(() => actor.value && (!props.teacherMode || actor.value.role_id === 'teacher'))
 const canRead = computed(() => actor.value?.permissions.includes('case.read'))
-const canAnalyze = computed(() => !props.teacherMode && actor.value?.permissions.includes('analytics.read')
+const canAnalyze = computed(() => actor.value?.permissions.includes('analytics.read')
   && ['teacher', 'admin'].includes(actor.value.role_id))
 const tools = [
   { key: 'ask', label: '课程问答', icon: 'M4 4h16v12H9l-5 4z M8 9h8 M8 12h4' },
@@ -25,6 +24,9 @@ const tools = [
 type Tool = typeof tools[number]['key']
 const active = ref<Tool>('ask')
 const visited = ref(new Set<Tool>())
+function selectTool(key: Tool) {
+  void router.replace({query: {...route.query, tab: key}})
+}
 function open(key: Tool) {
   active.value = key
   visited.value.add(key)
@@ -56,41 +58,31 @@ async function loadCourses() {
   }
 }
 
-watch([actor, () => props.teacherMode], () => {
+watch(actor, () => {
   generation++
   courses.value = []
   courseIndex.value = 0
   visited.value.clear()
-  open('submission_id' in route.query || 'file_id' in route.query ? 'review' : 'ask')
-  if (!allowed.value) return
+  if (!actor.value) return
   void probe()
   if (canRead.value) void loadCourses()
 }, { immediate: true })
 
-watch(() => route.query, (next, prev) => {
-  if ('submission_id' in next || 'file_id' in next || 'submission_id' in prev || 'file_id' in prev) open('review')
-})
+watch([actor, () => route.query], ([, query], prev) => {
+  const selected = tools.find(t => t.key === query.tab && (t.key !== 'stats' || canAnalyze.value))
+  const review = 'submission_id' in query || 'file_id' in query || !!prev[1]?.submission_id || !!prev[1]?.file_id
+  open(selected?.key ?? (review ? 'review' : 'ask'))
+}, {immediate:true})
 </script>
 
 <template>
-  <main class="study-assistant">
-    <header class="study-top">
-      <RouterLink to="/" aria-label="返回平台首页">
-        <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
-          <rect width="32" height="32" rx="9" fill="#5546cc"/>
-          <path d="M7 23V10l9 10 9-10v13" fill="none" stroke="white" stroke-width="3" stroke-linejoin="round"/>
-        </svg> MVStudy
-      </RouterLink>
-      <div v-if="actor">{{ roleLabel(actor.role_id) }} · {{ actor.display_name }}</div>
-      <RouterLink to="/">返回首页</RouterLink>
-    </header>
-    <div v-if="!allowed" class="study-card" role="alert">
-      {{ actor ? '当前身份无权进入教师助教。' : '登录已失效，请重新登录。' }}
-      <RouterLink :to="actor ? '/assistant' : '/login'">{{ actor ? '打开智能助教' : '去登录' }}</RouterLink>
-    </div>
-    <div v-else-if="actor" :key="actor.user_id + String(teacherMode)">
+  <main class="study-assistant mv-page">
+    <section v-if="!actor" class="study-card" role="alert">
+      登录已失效，请重新登录。 <RouterLink to="/login">去登录</RouterLink>
+    </section>
+    <div v-else :key="actor.user_id">
       <div class="study-title">
-        <h1>{{ teacherMode ? '教师助教' : '智能助教' }}</h1>
+        <h1>智能助教</h1>
         <button type="button" :class="['study-health', health]" :disabled="health === 'checking'"
                 title="重新检查平台连接" aria-live="polite" @click="probe">
           {{ health === 'checking' ? '检查连接中…' : health === 'ok' ? '平台在线' : '连接失败 · 重试' }}
@@ -98,7 +90,7 @@ watch(() => route.query, (next, prev) => {
       </div>
       <nav class="study-nav" aria-label="助教功能">
         <button v-for="tool in tools.filter(t => t.key !== 'stats' || canAnalyze)" :key="tool.key"
-                type="button" :aria-pressed="active === tool.key" @click="open(tool.key)">
+                type="button" :aria-pressed="active === tool.key" @click="selectTool(tool.key)">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
             <path :d="tool.icon"/>

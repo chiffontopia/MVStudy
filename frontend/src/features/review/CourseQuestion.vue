@@ -51,10 +51,10 @@ async function ask() {
       </div>
       <div v-else class="study-empty">
         <svg width="60" height="55" viewBox="0 0 60 55" fill="none" aria-hidden="true">
-          <path d="M6 13q12-6 24 0 12-6 24 0v32q-12-6-24 0-12-6-24 0z" fill="#efedff" stroke="#8377de" stroke-width="2"/>
-          <path d="M30 13v32M13 21h10m-10 6h7m17-6h10m-10 6h7" stroke="#8377de" stroke-width="2" stroke-linecap="round"/>
+          <path d="M6 13q12-6 24 0 12-6 24 0v32q-12-6-24 0-12-6-24 0z" fill="#edf4ff" stroke="#5072b8" stroke-width="2"/>
+          <path d="M30 13v32M13 21h10m-10 6h7m17-6h10m-10 6h7" stroke="#5072b8" stroke-width="2" stroke-linecap="round"/>
         </svg>
-        提问后，这里会显示回答和对应的材料位置。
+        提问后可查看回答和材料出处。
       </div>
     </section>
   </div>

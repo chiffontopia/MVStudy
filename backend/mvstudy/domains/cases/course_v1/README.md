@@ -19,6 +19,7 @@ python -m mvstudy.domains.cases.course_pack --owner u-t01
 
 ## 课堂与本地复现
 
+- 有案例维护权限时，从最新版详情选择「编辑案例」，可调整案例信息，或展开「修订材料」换文件和改标题。发布保留原有算法、材料可见范围和历史版本；并发发布时，基于旧版的草稿会被拒绝。
 - 学生可读 `lesson.md`、`example.py`、`sample.png`、`exercise.txt`。将代码和样图下载到同一目录，用装有 [worker 依赖](../../experiments/requirements-worker.txt) 的 Python 3.12 在该目录运行 `python example.py`，得到 `result.png`。重跑会覆盖这个本地输出。
 - `answer.txt` 是为自制习题编写的参考解，仅通过教职工权限展示。源码目录包含答案，不能作为学生下载目录或静态站点发布。在线实验仅运行登记算子，不执行上传的代码。
 - 材料与样图全部为本项目自编、自制，用于本平台课程教学与复现。下表每行对应上述 5 份实际文件、案例第 1 版与算法版本 `1`；目录名即算法编号。发布清单见 [course_pack.py](../course_pack.py)。

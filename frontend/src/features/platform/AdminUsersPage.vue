@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { RouterLink } from "vue-router";
 import {
   ApiError,
   createUser,
@@ -111,13 +110,12 @@ onMounted(load);
 </script>
 
 <template>
-  <main class="page">
+  <main class="mv-page">
     <header>
       <div>
         <h1>用户管理</h1>
         <p class="meta">启停账号、调整角色；改动在下一次请求生效。</p>
       </div>
-      <RouterLink class="ghost" to="/">返回首页</RouterLink>
     </header>
 
     <p v-if="error" class="banner error">{{ error }}</p>
@@ -135,14 +133,14 @@ onMounted(load);
           <input v-model="form.display_name" required autocomplete="off" />
         </label>
         <label>
-          初始口令
+          初始密码
           <input v-model="form.password" type="password" required autocomplete="new-password" />
         </label>
         <label>
           角色
           <select v-model="form.role_id" required>
             <option v-for="role in roles" :key="role.role_id" :value="role.role_id">
-              {{ role.name }}（{{ role.role_id }}）
+              {{ role.name }}
             </option>
           </select>
         </label>
@@ -205,11 +203,7 @@ onMounted(load);
 </template>
 
 <style scoped>
-.page {
-  max-width: 880px;
-  margin: 0 auto;
-  padding: 32px 24px 48px;
-}
+
 header {
   display: flex;
   align-items: flex-start;
@@ -219,7 +213,7 @@ header {
 }
 h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: 26px;
   font-weight: 600;
 }
 .meta {
@@ -257,9 +251,10 @@ h1 {
   color: #027a48;
 }
 .card {
+  overflow-x: auto;
   background: #fff;
-  border: 1px solid #e2e6ec;
-  border-radius: 10px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
   padding: 18px 20px;
   margin-bottom: 14px;
 }
@@ -294,7 +289,7 @@ button[type="submit"] {
   padding: 8px 14px;
   border: none;
   border-radius: 6px;
-  background: #1d4ed8;
+  background: var(--accent);
   color: #fff;
   font-size: 13px;
   cursor: pointer;

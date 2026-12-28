@@ -13,10 +13,10 @@ export type PermissionNote = {
 
 export const PERMISSION_NOTES: PermissionNote[] = [
   { code: "case.read", label: "查看案例", scope: "案例、材料与算法目录" },
-  { code: "case.write", label: "维护案例", scope: "创建与修改案例、材料版本" },
+  { code: "case.write", label: "维护案例", scope: "发布案例与材料版本，网页编辑还需「查看案例」" },
   { code: "run.create", label: "提交运行", scope: "提交算法运行请求" },
   { code: "submission.write", label: "提交作业", scope: "提交自己的作业版本" },
-  { code: "grade.write", label: "批改与成绩", scope: "批改作业、写入成绩" },
+  { code: "grade.write", label: "作业管理", scope: "任课教师发布任务、修改本人任务、批改与评分" },
   { code: "analytics.read", label: "读取学情", scope: "班级学情与周报" },
   { code: "admin.users", label: "管理用户", scope: "用户列表、新建、启停" },
   { code: "admin.roles", label: "管理角色", scope: "角色与权限配置" },

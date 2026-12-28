@@ -13,14 +13,15 @@ const body = path => JSON.parse(calls(path).at(-1)[1].body)
 const teacher = { user_id: 't', role_id: 'teacher', permissions: ['case.read', 'run.create', 'analytics.read'],
   classes: [{ class_id: 'c1', relation: 'teacher' }, { class_id: 'c2', relation: 'teacher' }] }
 
-async function start(teacherMode = false, actor = teacher, overrides = {}) {
+async function start(legacyPath = false, actor = teacher, overrides = {}) {
   setToken('test-token')
   currentActor.value = actor
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: {} }, { path: '/login', component: {} }, { path: '/assistant', component: AssistantPage },
+    { path: '/teacher/assistant', redirect: '/assistant' },
     { path: '/cases/:caseId/versions/:version', component: {} },
   ] })
-  await router.push('/assistant')
+  await router.push(legacyPath ? '/teacher/assistant' : '/assistant')
   vi.stubGlobal('fetch', vi.fn(async (url, init) => {
     const path = url.split('?')[0].slice(5)
     if (overrides[path]) return overrides[path](init)
@@ -30,7 +31,7 @@ async function start(teacherMode = false, actor = teacher, overrides = {}) {
     if (path === 'files') return json({ file_id: 'image-1' })
     throw new Error('未预期的请求 ' + url)
   }))
-  page = mount(AssistantPage, { attachTo: document.body, props: { teacherMode }, global: { plugins: [router] } })
+  page = mount(AssistantPage, { attachTo: document.body, global: { plugins: [router] } })
   await flushPromises()
   return router
 }
@@ -48,7 +49,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it.each([true, false])('两入口使用同一静态评审和来源定位 teacher=%s', async mode => {
+it.each([true, false])('新旧地址共用评审、引用和学情，旧地址=%s', async mode => {
   await start(mode, teacher, {
     questions: () => json({ status: 'answered', answer: '用于筛选强边缘', citations: [{ material_id: 'm1', locator: '讲义/第2段' }] }),
     reviews: () => json({ review_id: 'r1', rule_version: '1.0', summary: '完成', findings: [
@@ -71,7 +72,7 @@ it.each([true, false])('两入口使用同一静态评审和来源定位 teacher
   expect(page.text()).toContain('m1')
   expect(calls('questions')).toHaveLength(1)
   expect(calls('questions')[0][1].headers.get('Authorization')).toBe('Bearer test-token')
-  expect(page.text().includes('班级学情')).toBe(!mode)
+  expect(page.text()).toContain('班级学情')
 })
 
 it('只提交一次登记算法，查询进度沿用服务端编号', async () => {
@@ -95,10 +96,12 @@ it('只提交一次登记算法，查询进度沿用服务端编号', async () =
   expect(page.text()).toContain('已完成')
 })
 
-it('学生不能进入教师页', async () => {
-  await start(true, { ...teacher, role_id: 'student' })
-  expect(page.text()).toContain('无权')
-  expect(fetch).not.toHaveBeenCalled()
+it('教师旧链接不会为学生开放学情', async () => {
+  const router = await start(true, { ...teacher, role_id: 'student' })
+  await router.push('/assistant?tab=stats')
+  await flushPromises()
+  expect(page.text()).not.toContain('班级学情')
+  expect(calls('classes')).toHaveLength(0)
 })
 
 it('按权限展示，探针失败不显示正常', async () => {
@@ -179,4 +182,23 @@ it('独立入口拒绝学生拼接作业编号，返回后仍在当前入口', a
   await flushPromises()
   expect(router.currentRoute.value.fullPath).toBe('/assistant')
   expect(page.get('.editor textarea').isVisible()).toBe(true)
+})
+
+it('首页直达学情，生成一周的周报，换班后移除旧报告', async () => {
+  const router = await start(false, teacher, {
+    'classes/c1/analytics': () => json({ class_id: 'c1', top_topics: [], as_of: new Date().toISOString() }),
+    'classes/c2/analytics': () => json({ class_id: 'c2', top_topics: [], as_of: new Date().toISOString() }),
+    'classes/c1/weekly-report': () => json({
+      class_id: 'c1', summary: '四人已交', suggestions: [], metrics: {run_success_rate: 1},
+    }),
+  })
+  await router.push('/assistant?tab=stats')
+  await flushPromises()
+  await click('生成近 7 天周报')
+  const period = body('classes/c1/weekly-report')
+  expect(Date.parse(period.to) - Date.parse(period.from)).toBe(7 * 86400000)
+  expect(page.text()).toContain('四人已交')
+  await page.get('#stats-class').setValue('c2')
+  await flushPromises()
+  expect(page.text()).not.toContain('四人已交')
 })

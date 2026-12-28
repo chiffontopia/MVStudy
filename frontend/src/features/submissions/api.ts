@@ -32,6 +32,8 @@ export type Assignment = {
   due_at: string;
   class_id: string;
   kind: "experiment" | "homework";
+  allow_late: boolean;
+  allow_resubmit_after_grade: boolean;
 };
 
 export type Submission = {

@@ -11,8 +11,9 @@
  * 3. "没有案例"和"没有匹配"是两句话：前者说明还没发布，后者要给出清除筛选的出口。
  */
 
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
+import { caseFilters } from "./navigation";
 import { ApiError, listCases, type CaseListItem } from "./api";
 
 const route = useRoute();
@@ -39,42 +40,23 @@ function messageOf(cause: unknown): string {
   return cause instanceof ApiError ? cause.message : "加载失败，请稍后重试。";
 }
 
-/** 首屏从 URL 取条件；参数可能是数组（?q=a&q=b），非字符串一律当没传。 */
-function readQuery(): void {
-  const { q, category: rawCategory, level: rawLevel } = route.query;
-  keyword.value = typeof q === "string" ? q : "";
-  category.value = typeof rawCategory === "string" ? rawCategory : "";
-  level.value = typeof rawLevel === "string" ? rawLevel : "";
-}
-
-function writeQuery(): void {
-  const query: Record<string, string> = {};
-  const q = keyword.value.trim();
-  const c = category.value.trim();
-  const l = level.value.trim();
-  if (q) query.q = q;
-  if (c) query.category = c;
-  if (l) query.level = l;
-  void router.replace({ path: "/cases", query });
-}
-
+let generation = 0;
 async function load(): Promise<void> {
+  const active = ++generation;
   loading.value = true;
   error.value = "";
   expired.value = false;
   try {
-    const page = await listCases({
-      q: keyword.value.trim() || undefined,
-      category: category.value.trim() || undefined,
-      level: level.value.trim() || undefined,
-    });
+    const page = await listCases(caseFilters(route.query));
+    if (active !== generation) return;
     items.value = page.items;
   } catch (cause) {
+    if (active !== generation) return;
     items.value = [];
     expired.value = cause instanceof ApiError && cause.status === 401;
     error.value = messageOf(cause);
   } finally {
-    loading.value = false;
+    if (active === generation) loading.value = false;
   }
 }
 
@@ -93,8 +75,12 @@ async function loadFacets(): Promise<void> {
 }
 
 async function apply(): Promise<void> {
-  writeQuery();
-  await load();
+  const previous = route.fullPath;
+  await router.replace({
+    name: "cases",
+    query: caseFilters({ q: keyword.value.trim(), category: category.value.trim(), level: level.value.trim() }),
+  });
+  if (route.fullPath === previous) await load();
 }
 
 async function reset(): Promise<void> {
@@ -104,24 +90,22 @@ async function reset(): Promise<void> {
   await apply();
 }
 
-onMounted(async () => {
-  readQuery();
-  await load();
-  void loadFacets();
-});
+watch(() => route.query, (query) => {
+  if (route.name !== "cases") return;
+  const filters = caseFilters(query);
+  keyword.value = filters.q ?? "";
+  category.value = filters.category ?? "";
+  level.value = filters.level ?? "";
+  void load();
+}, { immediate: true });
+onMounted(loadFacets);
 </script>
 
 <template>
-  <main class="page">
-    <header>
-      <div>
-        <h1>课程案例</h1>
-        <p class="meta">按分类与难度筛选；点开卡片查看讲义、代码单元与习题。</p>
-      </div>
-      <RouterLink class="ghost" to="/">返回首页</RouterLink>
-    </header>
+  <main class="mv-page">
+    <h1>课程案例</h1>
 
-    <form class="filters" @submit.prevent="apply">
+    <form class="mv-card filters" @submit.prevent="apply">
       <label>
         关键字
         <input v-model="keyword" placeholder="标题、描述或分类" autocomplete="off" />
@@ -141,8 +125,8 @@ onMounted(async () => {
         </datalist>
       </label>
       <div class="actions">
-        <button type="submit" :disabled="loading">{{ loading ? "筛选中…" : "筛选" }}</button>
-        <button type="button" class="ghost" :disabled="loading || !filtered" @click="reset">
+        <button class="mv-btn primary" type="submit" :disabled="loading">{{ loading ? "筛选中…" : "筛选" }}</button>
+        <button type="button" class="mv-btn" :disabled="loading || !filtered" @click="reset">
           清除
         </button>
       </div>
@@ -169,10 +153,10 @@ onMounted(async () => {
       </p>
 
       <ul v-else class="grid">
-        <li v-for="item in items" :key="item.case_id" class="card">
+        <li v-for="item in items" :key="item.case_id" class="mv-card card">
           <RouterLink
             class="title"
-            :to="`/cases/${encodeURIComponent(item.case_id)}/versions/${item.version}`"
+            :to="{ name: 'case-detail', params: { caseId: item.case_id, version: item.version }, query: caseFilters(route.query) }"
           >
             {{ item.title }}
           </RouterLink>
@@ -189,90 +173,24 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.page {
-  max-width: 880px;
-  margin: 0 auto;
-  padding: 32px 24px 48px;
-}
-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
-}
-h1 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 600;
-}
-.meta {
-  margin: 4px 0 0;
-  color: #667085;
-  font-size: 13px;
-}
-.ghost {
-  display: inline-block;
-  padding: 7px 12px;
-  background: #fff;
-  border: 1px solid #d0d5dd;
-  border-radius: 6px;
-  color: #344054;
-  font-size: 13px;
-  text-decoration: none;
-  cursor: pointer;
-}
-.ghost:disabled {
-  color: #98a2b3;
-  cursor: not-allowed;
-}
+h1 { margin-bottom: 20px; }
 .filters {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 12px;
   align-items: end;
-  background: #fff;
-  border: 1px solid #e2e6ec;
-  border-radius: 10px;
-  padding: 16px 18px;
   margin-bottom: 16px;
 }
 label {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12px;
+  font-size: 14px;
   color: #475467;
-}
-input {
-  padding: 7px 9px;
-  border: 1px solid #d0d5dd;
-  border-radius: 6px;
-  font-size: 13px;
-  background: #fff;
-  color: #1f2933;
-}
-input:focus {
-  outline: 2px solid #bfd3fe;
-  border-color: #1d4ed8;
 }
 .actions {
   display: flex;
   gap: 8px;
-}
-.actions button[type="submit"] {
-  padding: 8px 16px;
-  border: none;
-  border-radius: 6px;
-  background: #1d4ed8;
-  color: #fff;
-  font-size: 13px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.actions button[type="submit"]:disabled {
-  background: #98a2b3;
-  cursor: not-allowed;
 }
 .banner {
   margin: 0 0 14px;
@@ -306,10 +224,6 @@ input:focus {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: #fff;
-  border: 1px solid #e2e6ec;
-  border-radius: 10px;
-  padding: 16px 18px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .card:hover {
@@ -317,7 +231,7 @@ input:focus {
   box-shadow: 0 2px 10px rgba(16, 24, 40, 0.06);
 }
 .title {
-  color: #1d4ed8;
+  color: var(--accent);
   font-size: 15px;
   font-weight: 600;
   text-decoration: none;
@@ -336,7 +250,7 @@ input:focus {
   padding: 1px 8px;
   border-radius: 999px;
   background: #eff4ff;
-  color: #1d4ed8;
+  color: var(--accent);
   font-size: 12px;
 }
 .tag.level {
@@ -363,7 +277,7 @@ input:focus {
   padding: 0;
   border: none;
   background: none;
-  color: #1d4ed8;
+  color: var(--accent);
   font-size: 13px;
   text-decoration: underline;
   cursor: pointer;

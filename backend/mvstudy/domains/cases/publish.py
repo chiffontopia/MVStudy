@@ -93,6 +93,12 @@ def publish_version(
         raise not_found()
 
     body = _validate(payload)
+    if payload is not None and "base_version" in payload:
+        base_version = payload["base_version"]
+        if type(base_version) is not int or base_version < 1:
+            raise invalid("修订所依据的版本必须是正整数。")
+        if base_version != case.current_version:
+            raise CatalogError("stale_case_version", "已有新版本，请打开最新版再编辑。", 409)
     _require_files(session, actor, body["materials"])
 
     version = _next_version(session, case_id)
@@ -119,10 +125,10 @@ def _validate(payload: dict | None) -> dict:
     if not isinstance(payload, dict):
         raise invalid("请求内容必须是 JSON 对象。")
     body: dict = {}
-    for field in ("title", "category", "level", "description"):
+    for field, label in (("title", "标题"), ("category", "分类"), ("level", "难度"), ("description", "说明")):
         value = payload.get(field)
-        if not isinstance(value, str) or not value.strip():
-            raise invalid(f"{field} 不能为空。")
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
+            raise invalid(f"{label}不能为空或包含无效字符。")
         body[field] = value.strip()
 
     materials = payload.get("materials")
@@ -188,14 +194,14 @@ def _validate_material(item: object) -> dict:
 
     kind = item.get("kind")
     if kind not in MATERIAL_KINDS:
-        raise invalid_material(f"未知材料类型：{kind}")
+        raise invalid_material("未知材料类型。")
     visibility = item.get("visibility")
     if visibility not in VISIBILITIES:
-        raise invalid_material(f"未知可见范围：{visibility}")
+        raise invalid_material("未知可见范围。")
 
     title = item.get("title")
-    if not isinstance(title, str) or not title.strip():
-        raise invalid_material("材料的 title 不能为空。")
+    if not isinstance(title, str) or not title.strip() or "\x00" in title:
+        raise invalid_material("材料标题不能为空或包含无效字符。")
     file_id = item.get("file_id")
     if not isinstance(file_id, str) or not file_id.strip():
         raise invalid_material("材料的 file_id 不能为空。")

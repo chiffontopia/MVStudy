@@ -11,7 +11,7 @@ from .inspect_files import (
     InspectionError, MAX_SOURCE_BYTES, MAX_UPLOAD_BYTES, inspect_attachment,
 )
 from .models import Submission, SubmissionEvent, SubmissionFile
-from .teaching_access import SubmissionError, assignment, is_recipient, not_found
+from .teaching_access import SubmissionError, assignment, is_graded, is_recipient, not_found
 
 MAX_FILES = 10
 MAX_TOTAL_BYTES = 20 * 1024**2
@@ -76,7 +76,7 @@ def _bytes(session, file_id):
 
 
 def _check_deadline(task, now):
-    if now >= task["due_at"]:
+    if not task["allow_late"] and now >= task["due_at"]:
         raise SubmissionError("deadline_passed", "提交截止时间已过。", 409)
 
 
@@ -119,6 +119,13 @@ def create_submission(session, actor, assignment_id, body):
         if relation is None or relation.relation != "student" or "submission.write" not in relation.permissions:
             raise not_found()
         _check_deadline(task, datetime.now(timezone.utc))
+        latest = session.execute(
+            select(Submission.submission_id, Submission.revision).where(
+                Submission.assignment_id == assignment_id, Submission.student_id == uid,
+            ).order_by(Submission.revision.desc()).limit(1)
+        ).one_or_none()
+        if latest and not task["allow_resubmit_after_grade"] and is_graded(session, latest.submission_id):
+            raise SubmissionError("resubmit_after_grade_forbidden", "最新版本已批改，此任务不允许批改后重交。", 409)
 
         originals = {
             file.file_id: file for file in session.scalars(
@@ -133,14 +140,9 @@ def create_submission(session, actor, assignment_id, body):
         ):
             raise SubmissionError("payload_too_large", "附件总大小超过限制。", 413)
 
-        revision = session.scalar(
-            select(func.max(Submission.revision)).where(
-                Submission.assignment_id == assignment_id, Submission.student_id == uid,
-            )
-        )
         row = Submission(
             submission_id=f"s-{uuid4().hex}", assignment_id=assignment_id,
-            student_id=uid, revision=(revision or 0) + 1, note=note,
+            student_id=uid, revision=latest.revision + 1 if latest else 1, note=note,
             submitted_at=datetime.now(timezone.utc),
         )
         session.add(row)

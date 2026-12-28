@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { readMaterial } from '../cases'
+import { caseFilters, readMaterial } from '../cases'
 import { currentActor } from '../platform'
 import {
   fetchInput, fetchOutput, getRun, listAlgorithms, registerLocalImage, submitRun,
@@ -11,7 +11,11 @@ import {
 const route = useRoute()
 const caseId = computed(() => String(route.params.caseId ?? ''))
 const version = computed(() => Number(route.params.version))
-const detailPath = computed(() => `/cases/${encodeURIComponent(caseId.value)}/versions/${version.value}`)
+const detailPath = computed(() => ({
+  name: 'case-detail',
+  params: { caseId: caseId.value, version: version.value },
+  query: caseFilters(route.query),
+}))
 const userId = computed(() => currentActor.value?.user_id)
 const canRun = computed(() => currentActor.value?.permissions.includes('run.create'))
 const catalog = ref<Catalog>({ items: [] })
@@ -20,7 +24,7 @@ const selectedId = ref('')
 const keyOf = (item: Algorithm) => `${item.algorithm_id}:${item.algorithm_version}`
 const selected = computed(() => catalog.value.items.find(item => keyOf(item) === selectedId.value))
 const rules = computed(() => selected.value?.input_schema.properties.params.properties ?? {})
-const names: Record<string, string> = { low: '低阈值 (low)', high: '高阈值 (high)' }
+const names: Record<string, string> = { low: '低阈值', high: '高阈值' }
 const choices: Record<string, string> = {
   x: '水平方向', y: '垂直方向', both: '两个方向',
   erode: '腐蚀', dilate: '膨胀', open: '开运算', close: '闭运算',
@@ -183,7 +187,7 @@ async function poll(runId: string, active: number) {
 </script>
 
 <template>
-  <main class="lab">
+  <main class="mv-page">
     <RouterLink class="back" :to="detailPath">← 返回案例详情</RouterLink>
     <header>
       <h1>在线实验</h1>
@@ -196,7 +200,7 @@ async function poll(runId: string, active: number) {
     </div>
     <p v-if="catalogLoading">正在加载算法…</p>
     <p v-else-if="!error && !catalog.items.length && !catalog.unavailable?.length" class="notice">
-      这个版本没有绑定可运行的算法。<RouterLink :to="detailPath">返回案例详情</RouterLink> 阅读材料。
+      这个版本没有绑定可运行的算法。
     </p>
     <p v-if="catalog.unavailable?.length" class="notice">
       暂未部署：{{ catalog.unavailable.map(a => a.name).join('、') }}。
@@ -204,7 +208,7 @@ async function poll(runId: string, active: number) {
     <p v-if="catalog.items.length && !canRun" class="notice">当前账号没有运行实验的权限，请联系教师。</p>
 
     <div v-if="(catalog.items.length && canRun) || run" :class="{ grid: catalog.items.length && canRun }">
-      <form v-if="catalog.items.length && canRun" class="panel" @submit.prevent="start">
+      <form v-if="catalog.items.length && canRun" class="mv-card" @submit.prevent="start">
         <h2>输入图片</h2>
         <label class="drop">
           <input type="file" accept="image/png,image/jpeg" aria-label="选择图片" :disabled="busy" @change="onFile" />
@@ -244,12 +248,12 @@ async function poll(runId: string, active: number) {
           <input v-else v-model.number="params[name]" type="number" :min="rule.minimum" :max="rule.maximum"
                  :step="rule.type === 'integer' ? 1 : 'any'" :disabled="busy" required />
         </label>
-        <button class="primary" :disabled="busy || !preview || !selected">
+        <button class="mv-btn primary" :disabled="busy || !preview || !selected">
           {{ busy ? (run ? statusText + '…' : '连接中…') : '运行算法' }}
         </button>
       </form>
 
-      <section class="panel results">
+      <section class="mv-card results">
         <div class="result-title">
           <h2>实验结果</h2>
           <span :class="['status', run?.status]" role="status">{{ statusText }}</span>
@@ -280,22 +284,19 @@ async function poll(runId: string, active: number) {
 </template>
 
 <style scoped>
-.lab { max-width: 1100px; margin: 0 auto; padding: 36px 28px; color: #1e2a3a; }
-a, button { color: #1d57b8; font: inherit; font-weight: 600; cursor: pointer; }
+a, button { color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
 a { text-underline-offset: 3px; }
 .back { font-size: 14px; text-decoration: none; }
 .back:hover { text-decoration: underline; }
 header, .result-title, .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 header { margin: 10px 0 20px; }
 h1, h2, figure { margin: 0; }
-h1 { font-size: 27px; }
 h2 { font-size: 17px; }
 .case, .meta, small, figcaption, .empty { color: #586b81; }
 .case { font-size: 14px; overflow-wrap: anywhere; }
 .grid { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 20px; align-items: start; }
-.panel { background: #fff; border: 1px solid #dde4ee; border-radius: 14px; padding: 22px; min-width: 0; }
 .drop { position: relative; display: grid; place-items: center; align-content: center; gap: 8px; margin-top: 14px; padding: 10px;
-  border: 1px dashed #91adcf; border-radius: 10px; min-height: 156px; background: #f7faff; color: #1d57b8; font-size: 14px; }
+  border: 1px dashed #91adcf; border-radius: 10px; min-height: 156px; background: #f7faff; color: var(--accent); font-size: 14px; }
 .drop:focus-within { outline: 2px solid #2563eb; outline-offset: 3px; }
 .drop input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .drop img { width: 100%; height: 156px; object-fit: contain; border-radius: 9px; }
@@ -306,9 +307,8 @@ img { image-rendering: pixelated; }
 .field input, .field select { min-width: 0; padding: 9px; font: inherit; color: inherit; background: white;
   border: 1px solid #cbd6e4; border-radius: 7px; }
 .toggle input { width: 18px; height: 18px; accent-color: #2563eb; }
-button { border: 0; background: none; }
-.primary { width: 100%; padding: 12px; border-radius: 9px; background: #245ed6; color: #fff; font-size: 15px; }
-.primary:enabled:hover { background: #1c50bc; }
+.notice button { border: 0; background: none; }
+.primary { width: 100%; }
 .primary:disabled { background: #e5ebf4; color: #566c8b; cursor: not-allowed; }
 .status { padding: 5px 12px; border-radius: 16px; font-size: 13px; background: #eef2f7; color: #50617a; }
 .queued, .running { background: #e8effe; color: #2053ac; }
@@ -324,8 +324,6 @@ figcaption { margin-top: 8px; font-size: 14px; text-align: center; }
 .meta a { font-size: 14px; }
 @media (max-width: 850px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
-  .lab { padding: 22px 16px; }
-  .panel { padding: 16px; }
   .empty { min-height: 120px; }
   .result img { height: 210px; }
 }

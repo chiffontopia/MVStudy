@@ -6,9 +6,10 @@ from .services import (
     create_assignment, 
     get_gradebook, 
     grade_submission,
-    list_assignments,   # <--- 新增
-    get_assignment,     # <--- 新增
-    read_grade
+    list_assignments,
+    get_assignment,
+    read_grade,
+    update_assignment,
 )
 
 teaching_api = Blueprint("teaching", __name__, url_prefix="/api")
@@ -76,7 +77,10 @@ def fetch_assignments():
     if not actor: return _error(TeachingError("unauthenticated", "请先登录。", 401))
     session = _session()
     try:
-        return jsonify({"items": list_assignments(session, actor)}), 200
+        return jsonify({"items": list_assignments(
+            session, actor, teaching=request.args.get("scope") == "teaching",
+            class_id=request.args.get("class_id"),
+        )}), 200
     finally:
         session.close()
 
@@ -91,3 +95,14 @@ def fetch_assignment_detail(assignment_id: str):
         return _error(e)
     finally:
         session.close()
+
+
+@teaching_api.patch("/assignments/<assignment_id>")
+def patch_assignment(assignment_id: str):
+    actor = _actor()
+    if not actor: return _error(TeachingError("unauthenticated", "请先登录。", 401))
+    with _session() as session:
+        try:
+            return jsonify(update_assignment(session, actor, assignment_id, request.get_json(silent=True)))
+        except TeachingError as e:
+            return _error(e)
