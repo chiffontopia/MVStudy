@@ -37,14 +37,13 @@ onBeforeUnmount(() => controller.abort());
 </script>
 
 <template>
-  <main class="assignments">
-    <RouterLink to="/">返回首页</RouterLink>
+  <main class="mv-page assignments">
     <h1>我的任务</h1>
     <p v-if="loading" role="status">正在加载任务…</p>
     <p v-else-if="error" class="assignment-error" role="alert">{{ error }}</p>
     <p v-else-if="!tasks.length">暂无分配给你的任务。</p>
     <ul v-else class="assignment-list">
-      <li v-for="task in tasks" :key="task.assignment_id" class="assignment-card">
+      <li v-for="task in tasks" :key="task.assignment_id" class="mv-card assignment-card">
         <h2><RouterLink :to="{ name: 'student-assignment', params: { assignmentId: task.assignment_id } }">{{ task.title }}</RouterLink></h2>
         <p>截止 <time :datetime="task.due_at">{{ readableTime(task.due_at) }}</time></p>
         <p>{{ status[task.assignment_id] ?? "正在读取提交进度…" }}</p>

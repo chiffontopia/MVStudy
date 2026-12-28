@@ -2,12 +2,13 @@
 from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal
+import logging
 from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 from ..platform import ClassMember
 from .models import Assignment, AssignmentRecipient, Grade
 from ..submissions import SubmissionError, get_submission, list_latest_submissions
-from ..cases import Material
+from ..cases import Material, case_version_exists
 from ..analytics import record_event
 import uuid
 
@@ -25,24 +26,68 @@ def _require_teacher(actor: dict):
     if "grade.write" not in actor.get("permissions", []):
         raise TeachingError("forbidden", "缺少 grade.write 权限。", 403)
 
-def create_assignment(session: Session, actor: dict, body: dict) -> dict: #发布作业
-    _require_teacher(actor)
-    required = ["class_id", "case_id", "version", "kind", "title", "instructions", "due_at"]
-    if not all(k in body for k in required):
-        raise TeachingError("invalid_params", "缺少必填字段。", 400)
-    try:
-        due_at = datetime.fromisoformat(body["due_at"].replace("Z", "+00:00"))
-        if due_at < datetime.now(due_at.tzinfo):
-            raise TeachingError("invalid_deadline", "截止时间不能早于当前时间。", 400)
-    except ValueError:
-        raise TeachingError("invalid_deadline", "截止时间格式错误。", 400)
+def _teaching_classes(actor):
+    return [c["class_id"] for c in actor.get("classes", []) if c.get("relation") == "teacher"]
 
-    if not any(c.get("class_id") == body["class_id"] for c in actor.get("classes", [])):
+
+_EDITABLE = {"title", "instructions", "due_at", "allow_late", "allow_resubmit_after_grade"}
+
+
+def _assignment_changes(body, *, legacy_deadline=False):
+    changes = {}
+    for key, label in (("title", "任务名称"), ("instructions", "提交要求")):
+        if key in body:
+            value = body[key]
+            if not isinstance(value, str) or "\x00" in value or (key == "title" and not value.strip()):
+                raise TeachingError("invalid_params", f"请填写有效的{label}。", 400)
+            changes[key] = value
+    for key in ("allow_late", "allow_resubmit_after_grade"):
+        if key in body:
+            if not isinstance(body[key], bool):
+                raise TeachingError("invalid_params", "提交规则必须为布尔值。", 400)
+            changes[key] = body[key]
+    if "due_at" in body:
+        try:
+            due_at = datetime.fromisoformat(body["due_at"])
+            # Existing T1 clients may send an ISO value without an offset.
+            if legacy_deadline and due_at.tzinfo is None:
+                due_at = due_at.replace(tzinfo=timezone.utc)
+            if due_at.tzinfo is None:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise TeachingError("invalid_deadline", "请填写带时区的有效截止时间。", 400) from None
+        if due_at <= datetime.now(timezone.utc):
+            raise TeachingError("invalid_deadline", "截止时间必须晚于当前时间。", 400)
+        changes["due_at"] = due_at
+    return changes
+
+
+def create_assignment(session: Session, actor: dict, body: dict) -> dict:
+    _require_teacher(actor)
+    required = {"class_id", "case_id", "version", "kind", "title", "instructions", "due_at"}
+    if not isinstance(body, dict) or not required <= body.keys():
+        raise TeachingError("invalid_params", "缺少必填字段。", 400)
+    if not body.keys() <= required | _EDITABLE | {"reference_file_id"}:
+        raise TeachingError("invalid_params", "发布内容包含不支持的字段。", 400)
+    changes = _assignment_changes(body, legacy_deadline=True)
+
+    if body["class_id"] not in _teaching_classes(actor):
         raise TeachingError("not_found", "班级不存在或不在可教范围内。", 404)
 
-    # 【补全依赖 12 号】：参考文件校验
+    case_id, version, kind = body["case_id"], body["version"], body["kind"]
+    if (
+        not isinstance(case_id, str) or not case_id or "\x00" in case_id
+        or type(version) is not int or not 1 <= version <= 2**31 - 1
+        or kind not in ("experiment", "homework")
+    ):
+        raise TeachingError("invalid_params", "请选择有效的案例版本和任务类型。", 400)
+    if not case_version_exists(session, case_id, version):
+        raise TeachingError("not_found", "案例版本不存在。", 404)
+
     ref_id = body.get("reference_file_id")
-    if ref_id:
+    if ref_id is not None:
+        if not isinstance(ref_id, str) or not ref_id or "\x00" in ref_id:
+            raise TeachingError("invalid_reference", "请选择有效的参考文件。", 400)
         material = session.scalars(
             select(Material).where(
                 Material.file_id == ref_id,
@@ -57,8 +102,7 @@ def create_assignment(session: Session, actor: dict, body: dict) -> dict: #发�
     try:
         new_assign = Assignment(
             teacher_id=actor["user_id"], class_id=body["class_id"], case_id=body["case_id"],
-            version=body["version"], kind=body["kind"], title=body["title"],
-            instructions=body["instructions"], due_at=due_at, reference_file_id=ref_id
+            version=body["version"], kind=body["kind"], reference_file_id=ref_id, **changes,
         )
         session.add(new_assign)
         session.flush()
@@ -90,9 +134,10 @@ def create_assignment(session: Session, actor: dict, body: dict) -> dict: #发�
     except TeachingError:
         session.rollback()
         raise
-    except Exception as e:
+    except Exception:
         session.rollback()
-        raise TeachingError("server_error", f"发布失败: {str(e)}", 500)
+        logging.getLogger(__name__).exception("发布任务失败")
+        raise TeachingError("server_error", "发布失败，请稍后重试。", 500) from None
 
 def experiment_recipients(session: Session, class_id: str, start: datetime, end: datetime):
     """E2 已授权班级在区间内发布实验时的应交名单。"""
@@ -115,8 +160,8 @@ def get_gradebook(session: Session, actor: dict, assignment_id: str) -> dict:
     assign = session.get(Assignment, assignment_id)
     if not assign:
         raise TeachingError("not_found", "作业不存在。", 404)
-    if not any(c.get("class_id") == assign.class_id for c in actor.get("classes", [])):
-         raise TeachingError("not_found", "作业不存在或无权访问。", 404)
+    if assign.class_id not in _teaching_classes(actor):
+        raise TeachingError("not_found", "作业不存在或无权访问。", 404)
 
     recipients = session.scalars(select(AssignmentRecipient).where(AssignmentRecipient.assignment_id == assignment_id)).all()
 
@@ -152,10 +197,9 @@ def get_gradebook(session: Session, actor: dict, assignment_id: str) -> dict:
 def count_pending_grades(session: Session, actor: dict) -> int:
     if actor.get("role_id") != "teacher" or "grade.write" not in actor["permissions"]:
         return 0
-    class_ids = [item["class_id"] for item in actor["classes"] if item["relation"] == "teacher"]
     assignment_ids = session.scalars(
         select(Assignment.assignment_id).where(
-            Assignment.class_id.in_(class_ids),
+            Assignment.class_id.in_(_teaching_classes(actor)),
             Assignment.published_at <= datetime.now(timezone.utc),
         )
     ).all()
@@ -166,47 +210,72 @@ def count_pending_grades(session: Session, actor: dict) -> int:
     )
 
 
-def _visible_assignments(actor):
+def _visible_assignments(actor, *, teaching=False):
     role = actor.get("role_id")
     classes = [c["class_id"] for c in actor["classes"] if c["relation"] == role]
     query = select(Assignment).where(Assignment.class_id.in_(classes))
     if role == "teacher" and "grade.write" in actor["permissions"]:
+        if teaching:
+            return query.where(Assignment.published_at <= datetime.now(timezone.utc))
         return query.where(Assignment.teacher_id == actor["user_id"])
     if role == "student" and "submission.write" in actor["permissions"]:
         return query.join(AssignmentRecipient).where(AssignmentRecipient.student_id == actor["user_id"])
     return query.where(false())
 
 
-def list_assignments(session: Session, actor: dict) -> list:
-    rows = session.scalars(_visible_assignments(actor).order_by(Assignment.due_at.desc(), Assignment.assignment_id))
-    return [{
-        "assignment_id": r.assignment_id, "class_id": r.class_id, "case_id": r.case_id,
-        "version": r.version, "kind": r.kind, "title": r.title, 
-        "instructions": r.instructions, "due_at": r.due_at.isoformat()
-    } for r in rows]
-
-def get_assignment(session: Session, actor: dict, assignment_id: str) -> dict:
-    assign = session.scalar(_visible_assignments(actor).where(Assignment.assignment_id == assignment_id))
-    if not assign:
-        raise TeachingError("not_found", "作业不存在或无权访问。", 404)
-
+def _assignment_view(assign, actor, *, detail=False):
     result = {
         "assignment_id": assign.assignment_id, "class_id": assign.class_id,
         "case_id": assign.case_id, "version": assign.version, "kind": assign.kind,
-        "title": assign.title, "instructions": assign.instructions, 
-        "due_at": assign.due_at.isoformat()
+        "title": assign.title, "instructions": assign.instructions,
+        "due_at": assign.due_at.isoformat(),
+        "allow_late": assign.allow_late,
+        "allow_resubmit_after_grade": assign.allow_resubmit_after_grade,
     }
-    
-    # 【补全安全隔离】：只有老师能看到参考文件 ID
     if actor.get("role_id") == "teacher":
-        result["reference_file_id"] = assign.reference_file_id
-        
+        result["can_edit"] = assign.teacher_id == actor["user_id"]
+        if detail:
+            result["reference_file_id"] = assign.reference_file_id
     return result
+
+
+def list_assignments(session: Session, actor: dict, *, teaching=False, class_id=None) -> list:
+    query = _visible_assignments(actor, teaching=teaching)
+    if class_id:
+        query = query.where(Assignment.class_id == class_id)
+    rows = session.scalars(query.order_by(Assignment.due_at.desc(), Assignment.assignment_id))
+    return [_assignment_view(row, actor) for row in rows]
+
+
+def get_assignment(session: Session, actor: dict, assignment_id: str) -> dict:
+    assign = session.scalar(_visible_assignments(actor, teaching=True).where(Assignment.assignment_id == assignment_id))
+    if not assign:
+        raise TeachingError("not_found", "作业不存在或无权访问。", 404)
+    return _assignment_view(assign, actor, detail=True)
+
+
+def update_assignment(session: Session, actor: dict, assignment_id: str, body: dict) -> dict:
+    _require_teacher(actor)
+    # Wait for in-flight submissions reading these rules before replacing them.
+    assign = session.scalar(
+        _visible_assignments(actor, teaching=True).where(Assignment.assignment_id == assignment_id).with_for_update()
+    )
+    if not assign:
+        raise TeachingError("not_found", "作业不存在或无权访问。", 404)
+    if assign.teacher_id != actor["user_id"]:
+        raise TeachingError("forbidden", "只有发布者能修改任务。", 403)
+    if not isinstance(body, dict) or not body or not body.keys() <= _EDITABLE:
+        raise TeachingError("invalid_params", "只能修改任务名称、提交要求、截止时间和提交规则。", 400)
+    for field, value in _assignment_changes(body).items():
+        setattr(assign, field, value)
+    session.commit()
+    return _assignment_view(assign, actor, detail=True)
+
 
 def grade_submission(session: Session, actor: dict, submission_id: str, body: dict) -> dict:
     _require_teacher(actor)
-    score = body.get("score")
-    if score is None or not isinstance(score, (int, float)) or not (0 <= score <= 100):
+    score = body.get("score") if isinstance(body, dict) else None
+    if type(score) not in (int, float) or not (0 <= score <= 100):
         raise TeachingError("invalid_score", "分数必须在0-100之间。", 400)
 
     # 9 号的 S2 同时完成“提交存在”与“本人或该班教师”的校验。
@@ -217,7 +286,7 @@ def grade_submission(session: Session, actor: dict, submission_id: str, body: di
 
     # 【补全越权校验】：查该提交对应的作业，校验当前老师有没有权限
     assign = session.get(Assignment, current_sub["assignment_id"])
-    if not assign or not any(c.get("class_id") == assign.class_id for c in actor.get("classes", [])):
+    if not assign or assign.class_id not in _teaching_classes(actor):
         raise TeachingError("not_found", "班级不存在或无权批改。", 404)
 
     # Serialize the latest-version check and grade write with S1 resubmissions.

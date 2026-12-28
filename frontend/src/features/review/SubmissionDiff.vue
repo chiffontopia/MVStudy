@@ -79,8 +79,8 @@ void load()
 .heading { justify-content: space-between; }
 h2 { font-size: 18px; margin: 24px 0 4px; }
 p { line-height: 1.6; color: #49566b; }
-a, .legend { color: #413597; }
-button { padding: 10px 14px; min-height: 44px; border: 1px solid #6355bb; border-radius: 9px; color: #413597; background: #f0efff; cursor: pointer; }
+a, .legend { color: var(--accent); }
+button { padding: 10px 14px; min-height: 44px; border: 1px solid #92afe4; border-radius: 9px; color: var(--accent); background: var(--soft); cursor: pointer; }
 button:disabled { cursor: wait; opacity: .6; }
 [role="alert"] { color: #a83228; }
 pre { max-height: 48vh; overflow: auto; border: 1px solid #dde3ed; border-radius: 8px; font: 13px/1.7 Consolas, monospace; }

@@ -89,9 +89,14 @@ def read_case(session: Session, actor: dict | None, case_id: str, version: int) 
 
     access.require(actor, READ_PERMISSION)
 
-    row = session.get(CaseVersion, (case_id, version))
-    if row is None:
+    result = session.execute(
+        select(CaseVersion, Case.current_version)
+        .join(Case, Case.case_id == CaseVersion.case_id)
+        .where(CaseVersion.case_id == case_id, CaseVersion.version == version)
+    ).one_or_none()
+    if result is None:
         raise not_found()
+    row, current_version = result
 
     materials = (
         session.execute(
@@ -107,6 +112,8 @@ def read_case(session: Session, actor: dict | None, case_id: str, version: int) 
     return {
         "case_id": case_id,
         "version": version,
+        "current_version": current_version,
+        "can_publish": access.can_manage_cases(actor),
         "title": row.title,
         "category": row.category,
         "level": row.level,

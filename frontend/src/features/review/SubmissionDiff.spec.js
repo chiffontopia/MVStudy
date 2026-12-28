@@ -72,7 +72,7 @@ it('reports revoked access without showing code', async () => {
 })
 
 it('runs static review against the exact file without including reference or text', async () => {
-  await open('ref', { status: 'completed', diff: [], summary: '无差异', added: 0, removed: 0 })
+  const route = await open('ref', { status: 'completed', diff: [], summary: '无差异', added: 0, removed: 0 })
   fetch.mockResolvedValueOnce(response({
     ...selection, review_id: 'review-2', findings: [], rule_version: '1.0', summary: '静态检查完成',
   }))
@@ -81,6 +81,11 @@ it('runs static review against the exact file without including reference or tex
   const [url, init] = fetch.mock.calls[3]
   expect(url).toBe('/api/reviews')
   expect(JSON.parse(init.body)).toEqual(selection)
+  route.query = { ...selection, tab: 'ask' }
+  await flushPromises()
+  route.query = { ...selection, tab: 'review' }
+  await flushPromises()
+  expect(fetch).toHaveBeenCalledTimes(4)
   expect(page.text()).toContain('review-2')
 })
 

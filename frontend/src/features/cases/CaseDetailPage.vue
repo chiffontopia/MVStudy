@@ -22,7 +22,10 @@ import {
   type CaseDetail,
   type CaseMaterial,
   type MaterialContent,
+  type PublishResult,
 } from "./api";
+import CaseEditor from "./CaseEditor.vue";
+import { caseFilters } from "./navigation";
 
 const KIND_LABELS: Record<string, string> = {
   lecture: "讲义",
@@ -50,6 +53,8 @@ const detail = ref<CaseDetail | null>(null);
 const contents = reactive<Record<string, MaterialContent | undefined>>({});
 const failures = reactive<Record<string, string>>({});
 const loadingIds = ref<string[]>([]);
+const editing = ref(false);
+const publishedVersion = ref<PublishResult | null>(null);
 
 const loading = ref(true);
 const error = ref("");
@@ -62,9 +67,19 @@ const missing = ref(false);
  * 阅读版（algorithms 为空）不显示按钮——不是隐藏，而是这个版本确实没有可运行的东西。
  */
 const experimentPath = computed(() => ({
-  path: `/cases/${caseId.value}/versions/${version.value}/experiments`,
-  query: { sample: detail.value?.materials.find((m) => m.kind === "dataset")?.material_id },
+  name: "case-experiments",
+  params: { caseId: caseId.value, version: version.value },
+  query: {
+    ...caseFilters(route.query),
+    sample: detail.value?.materials.find((m) => m.kind === "dataset")?.material_id,
+  },
 }));
+const listPath = computed(() => ({ name: "cases", query: caseFilters(route.query) }));
+const versionPath = (targetVersion: number) => ({
+  name: "case-detail",
+  params: { caseId: caseId.value, version: targetVersion },
+  query: caseFilters(route.query),
+});
 const algorithmLabels = computed(() =>
   (detail.value?.algorithms ?? [])
     .map((item) => `${item.algorithm_id} v${item.algorithm_version}`)
@@ -151,37 +166,45 @@ async function load(): Promise<void> {
   void loadContents(detail.value.materials, id, ver, active);
 }
 
-/** 有浏览历史就回退，保住列表页的筛选条件（它们存在 URL 里）；否则直接去列表。 */
-function goBack(): void {
-  if (window.history.length > 1) router.back();
-  else void router.push("/cases");
+async function published(result: PublishResult) {
+  publishedVersion.value = result;
+  editing.value = false;
+  await router.push(versionPath(result.version));
 }
 
-watch([caseId, version], load, { immediate: true });
+function refresh() {
+  editing.value = false;
+  void load();
+}
+
+watch([caseId, version], refresh, { immediate: true });
 </script>
 
 <template>
-  <main class="page">
+  <main class="mv-page">
     <p v-if="loading" class="state">加载中…</p>
 
     <template v-else-if="missing">
-      <section class="card">
+      <section class="mv-card card">
         <h1>找不到这个案例版本</h1>
         <p class="state">
           案例 <code>{{ caseId }}</code> 的第 {{ route.params.version }} 版不存在，或者从来没有发布过。
         </p>
-        <button type="button" class="ghost" @click="goBack">返回列表</button>
+        <RouterLink class="mv-btn" :to="listPath">返回列表</RouterLink>
       </section>
     </template>
 
     <template v-else-if="error">
-      <section class="card">
+      <section class="mv-card card">
         <h1>打不开这个案例</h1>
         <p class="state">{{ error }}</p>
-        <RouterLink v-if="expired" class="ghost" to="/login">重新登录</RouterLink>
-        <button v-else type="button" class="ghost" @click="goBack">返回列表</button>
+        <RouterLink v-if="expired" class="mv-btn" to="/login">重新登录</RouterLink>
+        <RouterLink v-else class="mv-btn" :to="listPath">返回列表</RouterLink>
       </section>
     </template>
+
+    <CaseEditor v-else-if="detail && editing" :detail="detail"
+                @cancel="editing = false" @refresh="refresh" @published="published" />
 
     <template v-else-if="detail">
       <header>
@@ -194,10 +217,18 @@ watch([caseId, version], load, { immediate: true });
           </p>
           <p class="cid">{{ detail.case_id }}</p>
         </div>
-        <button type="button" class="ghost" @click="goBack">返回列表</button>
+        <div class="detail-actions">
+          <button v-if="detail.can_publish && detail.version === detail.current_version"
+                  type="button" class="mv-btn primary" @click="editing = true">编辑案例</button>
+          <RouterLink v-if="detail.version !== detail.current_version" class="mv-btn"
+                      :to="versionPath(detail.current_version)">查看最新版</RouterLink>
+          <RouterLink class="mv-btn" :to="listPath">返回列表</RouterLink>
+        </div>
       </header>
 
-      <section class="card">
+      <p v-if="publishedVersion?.case_id === detail.case_id && publishedVersion.version === detail.version"
+         class="publication" role="status">第 {{ detail.version }} 版已发布。</p>
+      <section class="mv-card card">
         <h2>说明</h2>
         <p class="desc">{{ detail.description }}</p>
         <p class="meta">
@@ -206,19 +237,19 @@ watch([caseId, version], load, { immediate: true });
         </p>
         <div v-if="detail.algorithms.length" class="launch">
           <p class="bound">已绑定算法：{{ algorithmLabels }}</p>
-          <RouterLink class="primary" :to="experimentPath">启动实验</RouterLink>
+          <RouterLink class="mv-btn primary" :to="experimentPath">启动实验</RouterLink>
         </div>
         <p v-else class="meta">本版未绑定算法，只提供阅读材料。</p>
       </section>
 
-      <section v-if="!detail.materials.length" class="card">
+      <section v-if="!detail.materials.length" class="mv-card card">
         <p class="state">这个版本没有你可以看到的材料。</p>
       </section>
 
       <article
         v-for="material in detail.materials"
         :key="material.material_id"
-        class="card material"
+        class="mv-card card material"
       >
         <header class="material-head">
           <h2>{{ material.title }}</h2>
@@ -332,34 +363,23 @@ watch([caseId, version], load, { immediate: true });
         </p>
       </article>
 
-      <p class="footnote">
-        讲义与代码按纯文本渲染，不会执行任何内容；notebook 的输出与活动脚本一律不展示。
-      </p>
     </template>
   </main>
 </template>
 
 <style scoped>
-.page {
-  max-width: 880px;
-  margin: 0 auto;
-  padding: 32px 24px 56px;
-}
 header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+  flex-wrap: wrap;
   margin-bottom: 18px;
 }
+.detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.publication { color: #12633c; font-weight: 600; }
 .head-main {
   min-width: 0;
-}
-h1 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.35;
 }
 .tags {
   display: flex;
@@ -371,7 +391,7 @@ h1 {
   padding: 1px 8px;
   border-radius: 999px;
   background: #eff4ff;
-  color: #1d4ed8;
+  color: var(--accent);
   font-size: 12px;
 }
 .tag.level {
@@ -393,22 +413,7 @@ h1 {
   font-family: Consolas, "Courier New", monospace;
   font-size: 12px;
 }
-.ghost {
-  flex: none;
-  padding: 7px 12px;
-  background: #fff;
-  border: 1px solid #d0d5dd;
-  border-radius: 6px;
-  color: #344054;
-  font-size: 13px;
-  text-decoration: none;
-  cursor: pointer;
-}
 .card {
-  background: #fff;
-  border: 1px solid #e2e6ec;
-  border-radius: 10px;
-  padding: 18px 20px;
   margin-bottom: 14px;
 }
 h2 {
@@ -448,20 +453,6 @@ h2 {
   font-size: 12px;
   font-family: Consolas, "Courier New", monospace;
 }
-.primary {
-  flex: none;
-  padding: 7px 14px;
-  background: #1d4ed8;
-  border: 1px solid #1d4ed8;
-  border-radius: 6px;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 500;
-  text-decoration: none;
-}
-.primary:hover {
-  background: #1e40af;
-}
 .sample {
   display: block;
   max-width: 100%;
@@ -470,7 +461,7 @@ h2 {
 .download {
   display: inline-block;
   padding: 12px 0 4px;
-  color: #1d4ed8;
+  color: var(--accent);
   font-size: 14px;
   text-underline-offset: 3px;
 }
@@ -525,7 +516,7 @@ h2 {
   text-decoration: none;
 }
 .anchor:hover {
-  color: #1d4ed8;
+  color: var(--accent);
 }
 .body,
 .cell-source {
@@ -591,11 +582,5 @@ h2 {
 }
 .state.unavailable {
   color: #98a2b3;
-}
-.footnote {
-  margin: 18px 0 0;
-  color: #98a2b3;
-  font-size: 12px;
-  line-height: 1.7;
 }
 </style>

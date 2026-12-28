@@ -11,10 +11,14 @@ import AssignmentListPage from "./features/submissions/AssignmentListPage.vue";
 import AssignmentDetailPage from "./features/submissions/AssignmentDetailPage.vue";
 import InspectFilesPage from "./features/submissions/InspectFilesPage.vue";
 
-const defaultTitle = document.title;
+const defaultTitle = "机器视觉智慧学习平台";
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior(to, from, saved) {
+    if (saved) return saved;
+    if (to.path !== from.path) return { top: 0 };
+  },
   routes: [
     { path: "/login", name: "login", component: LoginPage, meta: { public: true } },
     { path: "/", name: "home", component: HomePage },
@@ -26,8 +30,13 @@ const router = createRouter({
     { path: "/student/assignments/:assignmentId", name: "student-assignment", component: AssignmentDetailPage, meta: { permission: "submission.write", title: "任务详情" } },
     { path: "/submissions/inspect-files", component: InspectFilesPage, meta: { permission: "submission.write", title: "作业附件预检" } },
     { path: "/assistant", name: "assistant", component: AssistantPage, meta: { title: "智能助教" } },
-    { path: "/teacher/assistant", name: "teacher-assistant", component: AssistantPage, props: { teacherMode: true }, meta: { title: "教师助教" } },
-    { path: "/reviews", name: "reviews", component: ReviewWorkbench, props: { authenticated: true } },
+    { path: "/teacher/assistant", name: "teacher-assistant", redirect: { name: "assistant" } },
+    {
+      path: "/teacher/assignments/:assignmentId?", name: "teacher-assignments",
+      component: () => import("./features/teaching/TeacherAssignmentsPage.vue"),
+      meta: { permission: "grade.write", title: "作业管理", role: "teacher" },
+    },
+    { path: "/reviews", name: "reviews", component: ReviewWorkbench, props: { authenticated: true }, meta: { title: "代码评审" } },
     { path: "/admin/users", name: "admin-users", component: AdminUsersPage, meta: { permission: "admin.users" } },
     { path: "/admin/roles", name: "admin-roles", component: AdminRolesPage, meta: { permission: "admin.roles" } },
     { path: "/:pathMatch(.*)*", redirect: "/" },
@@ -44,6 +53,7 @@ router.beforeEach(async (to) => {
   }
   // 前端守卫只负责体验；真正的权限判断在后端接口，直接请求同样返回 403。
   const required = to.meta.permission as string | undefined;
+  if (to.meta.role && currentActor.value?.role_id !== to.meta.role) return { path: "/" };
   if (required && !currentActor.value?.permissions.includes(required)) {
     return { path: "/" };
   }

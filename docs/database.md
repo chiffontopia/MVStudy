@@ -50,7 +50,7 @@
 
 | 表 · 写方 / 读方 | 字段：类型与用途 | 约束及关系 |
 |---|---|---|
-| assignments · 4 / 4、7、8、9 | assignment_id PK；teacher_id →users；class_id →classes；case_id text；version int；kind text 任务类型；title text；instructions text 提交要求；due_at 时间；published_at 时间=now；reference_file_id →files? | kind 必填无默认，允许 experiment/homework；(case_id,version) → case_versions；选填参考文件必须属于本版 reference 材料 |
+| assignments · 4 / 4、7、8、9 | assignment_id PK；teacher_id →users；class_id →classes；case_id text；version int；kind text 任务类型；title text；instructions text 提交要求；due_at 时间；allow_late bool=false；allow_resubmit_after_grade bool=true；published_at 时间=now；reference_file_id →files? | kind 必填无默认，允许 experiment/homework；(case_id,version) → case_versions；选填参考文件必须属于本版 reference 材料。编辑截止时间及规则不会改变发布名单、案例版本或既有提交 |
 | assignment_recipients · 4 / 4、8、9 | assignment_id →assignments；student_id →users | 联合 PK，两列固定发布时的应交名单；当前班级授权另行校验 |
 | submissions · 9 / 4、7、8、9 | submission_id PK 一次不可变提交；assignment_id →assignments；student_id →users；revision int 提交序号；note text='' 说明；submitted_at 时间=now | (assignment_id,student_id) → assignment_recipients；UQ(assignment_id,student_id,revision)；新版本用新 submission_id |
 | submission_files · 9 / 4、7、9 | submission_id →submissions；file_id →files；kind text 附件用途；parent_file_id →files? 所属压缩包；member_path text? 包内相对名称；language text?；encoding text? | 联合 PK(submission_id,file_id)；kind 必填无默认。包内可评审文件绑定独立 file_id，父包也须属于该提交；唯一(submission_id,parent_file_id,member_path)。文本首版 UTF-8 |

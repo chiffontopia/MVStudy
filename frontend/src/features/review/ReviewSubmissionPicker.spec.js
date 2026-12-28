@@ -54,7 +54,7 @@ it('opens a selected older source file using the gradebook and the student’s o
   expect(page.get('#review-student option[value="s2"]').attributes('disabled')).toBeDefined()
   await select('review-student', 's1')
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-    '/api/assignments', '/api/assignments/a1/gradebook', '/api/assignments/a1/submissions?student_id=s1',
+    '/api/assignments?scope=teaching', '/api/assignments/a1/gradebook', '/api/assignments/a1/submissions?student_id=s1',
   ])
   expect(page.get('#review-version').element.value).toBe('v2')
   expect(page.text()).toContain('没有可评审的源码')
