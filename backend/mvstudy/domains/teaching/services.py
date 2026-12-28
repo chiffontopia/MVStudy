@@ -1,6 +1,6 @@
 """04 号业务逻辑：独立于 Flask 路由，方便测试和复用。"""
 from __future__ import annotations
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy import false, select
 from sqlalchemy.orm import Session
@@ -148,6 +148,23 @@ def get_gradebook(session: Session, actor: dict, assignment_id: str) -> dict:
             })
             
     return {"items": items}
+
+def count_pending_grades(session: Session, actor: dict) -> int:
+    if actor.get("role_id") != "teacher" or "grade.write" not in actor["permissions"]:
+        return 0
+    class_ids = [item["class_id"] for item in actor["classes"] if item["relation"] == "teacher"]
+    assignment_ids = session.scalars(
+        select(Assignment.assignment_id).where(
+            Assignment.class_id.in_(class_ids),
+            Assignment.published_at <= datetime.now(timezone.utc),
+        )
+    ).all()
+    return sum(
+        row["status"] == "pending"
+        for assignment_id in assignment_ids
+        for row in get_gradebook(session, actor, assignment_id)["items"]
+    )
+
 
 def _visible_assignments(actor):
     role = actor.get("role_id")

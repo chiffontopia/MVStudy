@@ -1,6 +1,6 @@
 """票 32 验收：三种首页读取真实数据（P1）。
 
-全部走迁移后的隔离 PostgreSQL（mvstudy_test）与公开 HTTP 面；
+使用 TEST_DATABASE_URL 指定 PostgreSQL，在独立 schema 执行迁移并调用公开 HTTP 接口；
 不使用 create_all()，不以 SQLite 替代。
 运行：python -m pytest tests/test_platform_home.py -q
 """
@@ -12,6 +12,7 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
@@ -19,16 +20,14 @@ sys.path.insert(0, str(ROOT / "backend"))
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 
 from mvstudy.app import create_app
 from mvstudy.db import build_engine, build_session_factory
 from mvstudy.domains.analytics import record_event
 from mvstudy.domains.platform.seed import seed
 
-TEST_URL = os.getenv(
-    "TEST_DATABASE_URL",
-    "postgresql+psycopg://mvstudy:mvstudy@127.0.0.1:5433/mvstudy_test",
-)
+TEST_URL = os.getenv("TEST_DATABASE_URL")
 
 ACCOUNTS = {
     "a01": {"login": "a01", "password": "Admin@123"},
@@ -44,45 +43,41 @@ TEACHER_KEYS = {"role_id", "case_count", "pending_grades", "active_students"}
 ADMIN_KEYS = {"role_id", "user_count", "case_count", "running_runs", "open_assignments"}
 
 
-def alembic_config() -> Config:
-    config = Config(str(ROOT / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", TEST_URL)
-    return config
-
-
-def run_sql(statement: str, params: dict | None = None) -> None:
-    engine = build_engine(TEST_URL)
-    try:
-        with engine.begin() as connection:
-            connection.execute(text(statement), params or {})
-    finally:
-        engine.dispose()
-
-
+@unittest.skipUnless(TEST_URL, "Set TEST_DATABASE_URL to a PostgreSQL test database.")
 class HomeTicketTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.previous_url = os.environ.get("DATABASE_URL")
-        os.environ["DATABASE_URL"] = TEST_URL
-        cls.addClassCleanup(cls._cleanup)
-        run_sql("DROP SCHEMA IF EXISTS public CASCADE")
-        run_sql("CREATE SCHEMA public")
-        command.upgrade(alembic_config(), "head")
-        factory = build_session_factory(build_engine(TEST_URL))
+        base_engine = build_engine(TEST_URL)
+        cls.addClassCleanup(base_engine.dispose)
+        schema = f"task32_{uuid4().hex}"
+        with base_engine.begin() as connection:
+            connection.execute(text(f"CREATE SCHEMA {schema}"))
+
+        def drop_test_schema():
+            with base_engine.begin() as connection:
+                connection.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+
+        cls.addClassCleanup(drop_test_schema)
+        url = make_url(TEST_URL)
+        options = url.query.get("options", "")
+        scoped = url.update_query_dict({"options": f"{options} -csearch_path={schema}".strip()})
+        dsn = scoped.render_as_string(hide_password=False)
+        previous_url = os.environ.get("DATABASE_URL")
+        os.environ["DATABASE_URL"] = dsn
+        try:
+            command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
+        finally:
+            if previous_url is None:
+                os.environ.pop("DATABASE_URL", None)
+            else:
+                os.environ["DATABASE_URL"] = previous_url
+
+        cls.app = create_app({"DATABASE_URL": dsn, "TESTING": True})
+        cls.addClassCleanup(cls.app.extensions["engine"].dispose)
+        factory = cls.app.extensions["session_factory"]
         with factory() as session:
             seed(session)
         cls._seed_home_data(factory)
-        cls.app = create_app({"DATABASE_URL": TEST_URL, "TESTING": True})
-
-    @classmethod
-    def _cleanup(cls) -> None:
-        app = getattr(cls, "app", None)
-        if app is not None:
-            app.extensions["engine"].dispose()
-        if cls.previous_url is None:
-            os.environ.pop("DATABASE_URL", None)
-        else:
-            os.environ["DATABASE_URL"] = cls.previous_url
 
     @staticmethod
     def _seed_home_data(factory) -> None:
@@ -260,18 +255,31 @@ class HomeTicketTest(unittest.TestCase):
             {"role_id": "teacher", "case_count": 2, "pending_grades": 1, "active_students": 1},
         )
 
+    def test_teacher_counts_pending_assignments_from_coteachers(self):
+        factory = self.app.extensions["session_factory"]
+        with factory.begin() as session:
+            session.execute(text("""
+                INSERT INTO class_members (class_id, user_id, relation)
+                VALUES ('c1', 'u-t02', 'teacher')
+            """))
+        try:
+            response = self.home("t02")
+            self.assertEqual(response.status_code, 200, response.json)
+            self.assertEqual(response.json["pending_grades"], 3)
+        finally:
+            with factory.begin() as session:
+                session.execute(text("""
+                    DELETE FROM class_members WHERE class_id = 'c1' AND user_id = 'u-t02'
+                """))
+
     def test_admin_counts_platform_totals(self):
         response = self.home("a01")
         self.assertEqual(response.status_code, 200, response.json)
         data = response.json
         self.assertEqual(set(data), ADMIN_KEYS)
         # user_count 必须等于 users 表实际行数（当前种子为 11；不写死，避免后续种子增删账号误报）
-        engine = build_engine(TEST_URL)
-        try:
-            with engine.connect() as connection:
-                actual_users = connection.scalar(text("SELECT COUNT(*) FROM users"))
-        finally:
-            engine.dispose()
+        with self.app.extensions["engine"].connect() as connection:
+            actual_users = connection.scalar(text("SELECT COUNT(*) FROM users"))
         self.assertEqual(data["user_count"], actual_users)
         # running_runs 只算 queued/running（r1、r2）
         self.assertEqual(data["running_runs"], 2)

@@ -82,11 +82,11 @@ onMounted(() => {
     <template v-else>
       <StudentHome v-if="studentData" :data="studentData" />
       <TeacherHome v-else-if="teacherData" :data="teacherData" />
-      <AdminHome v-else-if="adminData" :data="adminData" />
-      <section v-else class="card">
+      <section v-else-if="actor.role_id !== 'admin'" class="card">
         <p class="empty">当前角色暂无首页指标。</p>
       </section>
     </template>
+    <AdminHome v-if="actor.role_id === 'admin'" :data="adminData" />
 
     <section class="card">
       <h2>所属班级</h2>
