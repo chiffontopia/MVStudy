@@ -151,7 +151,11 @@ def read_records(call, refs):
 def exercise(call):
     started = datetime.now(timezone.utc)
     cases = call("/cases?limit=50", "student")["items"]
-    require(sum(c["case_id"].startswith("cv-") and c["version"] == 1 for c in cases) == 15, "未发现 15 个 v1 课程案例")
+    course = [c for c in cases if c["case_id"].startswith("cv-")]
+    require(len(course) == 15, "未发现 15 个课程案例")
+    for case in course:
+        if case["version"] != 1:
+            call("/cases/" + path_id(case["case_id"]) + "/versions/1", "student")
     detail = call(CASE_PATH, "student")
     materials = detail["materials"]
     require(len(materials) == 4 and all(m["visibility"] == "course" for m in materials), "Canny 学生材料范围不符")
@@ -262,6 +266,11 @@ def main():
             receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
             call = client(base)
             actual = read_records(call, receipt["refs"])
+            # Receipts before migration 0013 used these fixed submission rules.
+            assignment = receipt["records"]["assignment"]
+            if ("allow_late" in actual["assignment"] and "allow_late" not in assignment
+                    and "allow_resubmit_after_grade" not in assignment):
+                assignment.update(allow_late=False, allow_resubmit_after_grade=True)
             changed = [key for key, value in actual.items() if value != receipt["records"].get(key)]
             require(not changed, f"按原编号重读不一致：{', '.join(changed)}")
             period = {key: receipt["weekly"][key] for key in ("from", "to")}
