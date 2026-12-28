@@ -13,10 +13,9 @@ from alembic.config import Config
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 
-from mvstudy.domains.analytics.events import record_event
 from mvstudy.domains.platform import load_current_actor
 from mvstudy.domains.platform.seed import seed
-from mvstudy.domains.submissions import deliver_submission_events, read_submission_text, SubmissionError
+from mvstudy.domains.submissions import read_submission_text, SubmissionError
 from mvstudy.domains.submissions.demo import (
     DEMO_ASSIGNMENT, DEMO_CLOSED, DEMO_FRESH, create_demo_app, seed_demo_data,
 )
@@ -165,7 +164,17 @@ def test_failed_submission_is_atomic_and_does_not_emit(app):
         assert session.scalar(select(func.count()).select_from(SubmissionEvent)) == 1
 
 
-def test_concurrent_submit_and_event_retry(app):
+def test_concurrent_submit_and_event_retry(app, monkeypatch):
+    from mvstudy.domains import analytics
+    from mvstudy.domains.experiments.worker import run_forever
+    from mvstudy.domains.submissions import publish_submission_events
+
+    receiver = analytics.record_event
+
+    def unavailable(event, session):
+        raise RuntimeError("sink unavailable")
+
+    monkeypatch.setattr(analytics, "record_event", unavailable)
     client = app.test_client()
     student = login(client)
     f1 = upload(client, student, "a.py", b"x = 1")
@@ -180,24 +189,30 @@ def test_concurrent_submit_and_event_retry(app):
         assert sorted(pool.map(send, (f1, f2))) == [1, 2]
 
     factory = app.extensions["session_factory"]
-    attempted = []
-
-    def failed(event):
-        attempted.append(event["event_id"])
-        raise RuntimeError("sink unavailable")
-
-    with factory() as session, pytest.raises(RuntimeError, match="sink unavailable"):
-        deliver_submission_events(session, failed)
-    delivered = {}
-
-    def collector(event):
-        record_event(event, delivered)
-
+    monkeypatch.setattr(analytics, "record_event", receiver)
+    monkeypatch.setenv("DATABASE_URL", app.config["DATABASE_URL"])
+    assert run_forever(once=True) == 0
     with factory() as session:
-        assert deliver_submission_events(session, collector) == 3
-        assert attempted[0] in delivered
-        assert all(event["status"] == "submitted" for event in delivered.values())
-        assert deliver_submission_events(session, collector) == 0
+        assert publish_submission_events(session) == 0
+        assert session.scalar(text("""
+            SELECT count(*) FROM learning_events WHERE type = 'submission.created'
+        """)) == 3
+
+
+def test_submit_automatically_delivers_persistent_event(app):
+    client = app.test_client()
+    student = login(client)
+    file_id = upload(client, student, "submission.py", b"x = 1")
+    response = submit(client, student, DEMO_FRESH, (file_id, "code"))
+    assert response.status_code == 201, response.json
+    with app.extensions["session_factory"]() as session:
+        event = session.execute(text("""
+            SELECT e.status, o.delivered_at
+            FROM learning_events e JOIN submission_events o USING (event_id)
+            WHERE e.type = 'submission.created' AND e.submission_id = :submission_id
+        """), {"submission_id": response.json["submission_id"]}).one()
+        assert event.status == "submitted"
+        assert event.delivered_at is not None
 
 
 def test_published_assignment_grade_round_trip(app):

@@ -4,7 +4,7 @@ import { RouterLink } from "vue-router";
 import { loadHealth, type AdminHomeMetrics, type HealthView } from "./api";
 import { currentActor } from "./session";
 
-defineProps<{ data: AdminHomeMetrics }>();
+defineProps<{ data: AdminHomeMetrics | null }>();
 
 const health = ref<HealthView>({ kind: "loading" });
 
@@ -63,7 +63,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="card">
+  <section v-if="data" class="card">
     <h2>平台概况</h2>
     <div class="metrics">
       <div class="metric">

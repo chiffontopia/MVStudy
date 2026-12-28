@@ -3,6 +3,7 @@ from .models import Assignment, AssignmentRecipient, Grade
 from .routes import teaching_api
 from .services import (
     TeachingError, 
+    count_pending_grades,
     create_assignment, 
     get_gradebook, 
     grade_submission,
@@ -19,6 +20,7 @@ __all__ = [
     "Grade",
     "teaching_api",
     "TeachingError",
+    "count_pending_grades",
     "create_assignment",
     "get_gradebook",
     "grade_submission",

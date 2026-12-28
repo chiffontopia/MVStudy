@@ -91,20 +91,12 @@ def _active_students(session: Session, actor: dict) -> int:
 
 
 def _teacher_home(session: Session, actor: dict) -> dict:
-    from ..teaching import TeachingError, get_gradebook, list_assignments
+    from ..teaching import count_pending_grades
 
-    pending_grades = 0
-    for item in list_assignments(session, actor):
-        try:
-            book = get_gradebook(session, actor, item["assignment_id"])
-        except TeachingError:
-            # 单个任务无权/不存在时跳过，不影响其余统计
-            continue
-        pending_grades += sum(1 for row in book["items"] if row["status"] == "pending")
     return {
         "role_id": "teacher",
         "case_count": _case_count(session, actor),
-        "pending_grades": pending_grades,
+        "pending_grades": count_pending_grades(session, actor),
         "active_students": _active_students(session, actor),
     }
 

@@ -261,11 +261,11 @@ printf 'hello mvstudy\n' > /tmp/t.txt
 
 - `case_count`：`cases` 连接当前版本的 `case_versions` 计数；无 `case.read` 权限返回 0。
 - `assignment_count` / `to_submit`：`teaching.list_assignments` 返回本人应交任务；`to_submit` 为 `submissions.list_latest_submissions` 无任何版本的条数。
-- `pending_grades`：对本人可见的每个任务调用 `teaching.get_gradebook`，统计 `status == "pending"` 的行。
+- `pending_grades`：通过 `teaching.count_pending_grades` 统计本人任教班级全部已发布任务的待批提交，包括同班其他教师发布的任务。
 - `active_students`：只读查询 `learning_events` 并 JOIN `class_members`（`relation='student'`），限本人任教班级、近 7 日、按 `user_id` 去重。
 - `running_runs`：只读查询 `runs.status IN ('queued', 'running')`。
 - `open_assignments`：`assignments.published_at <= now()` 且 `due_at > now()`。
-- 管理员健康状态不在 P1 中：前端另调 6 号的 `GET /api/admin/health`（H1），需要 `admin` 角色与 `admin.health` 权限。
+- 管理员健康状态不在 P1 中：前端独立于 P1 的加载和错误状态调用 6 号的 `GET /api/admin/health`（H1），需要 `admin` 角色与 `admin.health` 权限。
 
 本票不新增表、不新增迁移，也不修改 U1/U2/U5 契约。
 

@@ -5,7 +5,7 @@ from flask import Blueprint, current_app, g, jsonify, request, send_file
 from mvstudy.domains.platform import file_upload_limit, safe_name
 
 from . import inspect_files, SubmissionError
-from .service import create_submission, download_submission_file, get_submission, list_submissions
+from .service import create_submission, download_submission_file, get_submission, list_submissions, publish_submission_events
 
 submissions_api = Blueprint("submissions", __name__, url_prefix="/api")
 
@@ -57,6 +57,7 @@ def submit_view(assignment_id):
     actor = _current_actor()
     with current_app.extensions["session_factory"]() as session:
         result = create_submission(session, actor, assignment_id, request.get_json(silent=True))
+        publish_submission_events(session)
     return jsonify(result), 201
 
 

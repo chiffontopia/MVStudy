@@ -290,3 +290,16 @@ def deliver_submission_events(session, record_event, *, limit=100):
             record_event(dict(event.payload))
             event.delivered_at = datetime.now(timezone.utc)
     return len(pending)
+
+
+def publish_submission_events(session):
+    """Deliver to the persistent E1 receiver and leave failed batches retryable."""
+    import logging
+
+    from mvstudy.domains.analytics import record_event
+
+    try:
+        return deliver_submission_events(session, lambda event: record_event(event, session))
+    except Exception:
+        logging.getLogger(__name__).exception("提交事件投递失败，将重试。")
+        return 0

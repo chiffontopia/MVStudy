@@ -99,6 +99,8 @@ def execute_one(session: Session, run: Run) -> None:
 
 
 def run_forever(*, once: bool = False) -> int:
+    from mvstudy.domains.submissions import publish_submission_events
+
     engine = build_engine()
     try:
         with engine.connect() as conn:
@@ -122,6 +124,7 @@ def run_forever(*, once: bool = False) -> int:
                     if run:
                         execute_one(session, run)
                     events.deliver_pending(session)
+                    publish_submission_events(session)
                 if once:
                     return int(run is not None)
                 if not run:
