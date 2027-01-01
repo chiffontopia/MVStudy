@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { currentActor } from '../platform'
 import { listCases, type CaseListItem } from '../cases'
 import { assistantFailure, checkHealth } from './api'
@@ -25,7 +25,12 @@ type Tool = typeof tools[number]['key']
 const active = ref<Tool>('ask')
 const visited = ref(new Set<Tool>())
 function selectTool(key: Tool) {
-  void router.replace({query: {...route.query, tab: key}})
+  const query: LocationQueryRaw = { ...route.query, tab: key }
+  if (key !== 'review') {
+    delete query.submission_id
+    delete query.file_id
+  }
+  void router.replace({query})
 }
 function open(key: Tool) {
   active.value = key
@@ -68,10 +73,10 @@ watch(actor, () => {
   if (canRead.value) void loadCourses()
 }, { immediate: true })
 
-watch([actor, () => route.query], ([, query], prev) => {
+watch([actor, () => route.query], ([, query]) => {
   const selected = tools.find(t => t.key === query.tab && (t.key !== 'stats' || canAnalyze.value))
-  const review = 'submission_id' in query || 'file_id' in query || !!prev[1]?.submission_id || !!prev[1]?.file_id
-  open(selected?.key ?? (review ? 'review' : 'ask'))
+  const review = 'submission_id' in query || 'file_id' in query
+  open(review ? 'review' : selected?.key ?? 'ask')
 }, {immediate:true})
 </script>
 
@@ -87,6 +92,7 @@ watch([actor, () => route.query], ([, query], prev) => {
                 title="重新检查平台连接" aria-live="polite" @click="probe">
           {{ health === 'checking' ? '检查连接中…' : health === 'ok' ? '平台在线' : '连接失败 · 重试' }}
         </button>
+        <slot name="heading-actions" />
       </div>
       <nav class="study-nav" aria-label="助教功能">
         <button v-for="tool in tools.filter(t => t.key !== 'stats' || canAnalyze)" :key="tool.key"

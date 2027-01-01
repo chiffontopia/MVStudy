@@ -31,6 +31,7 @@ async function open(fetcher: (url: string, init?: RequestInit) => Promise<Respon
   });
   await router.push("/assistant?chat=new");
   const wrapper = mount(RouterView, { global: { plugins: [router] } });
+  await vi.dynamicImportSettled();
   await flushPromises();
   return { wrapper, router };
 }

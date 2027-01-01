@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, type LocationQueryRaw } from 'vue-router'
 import { compareSubmission, loadComparisonTarget, type DiffReport, type SubmissionTarget } from './api'
 
-const props = defineProps<{ target: SubmissionTarget }>()
+const props = defineProps<{ target: SubmissionTarget; baseQuery?: LocationQueryRaw }>()
 const details = ref<Awaited<ReturnType<typeof loadComparisonTarget>>>()
 const report = ref<DiffReport>()
 const busy = ref(false)
@@ -41,7 +41,7 @@ void load()
   <section class="comparison" aria-label="作业参考对比">
     <div class="heading">
       <strong>作业评审</strong>
-      <RouterLink :to="{ query: {} }">返回粘贴评审</RouterLink>
+      <RouterLink :to="{ query: baseQuery ?? {} }">返回粘贴评审</RouterLink>
     </div>
     <template v-if="details">
       <h2>{{ details.title }}</h2>
