@@ -1,8 +1,11 @@
 """Local Compose lifecycle. Each loopback port owns one project and two private volumes."""
 import argparse
+import json
 import os
 from pathlib import Path
+import re
 import secrets
+import stat
 import subprocess
 import sys
 
@@ -10,6 +13,34 @@ DEPLOY = Path(__file__).resolve().parent
 RUN = ("run", "--rm", "--no-deps", "-T", "api")
 DB = ("exec", "-T", "db")
 WAIT = ("--wait", "--wait-timeout", "120")
+
+
+def read_accounts(path):
+    """Read a private roster without echoing a credential on errors."""
+    accounts = {}
+    with path.open(encoding="utf-8") as fp:
+        mode = os.fstat(fp.fileno()).st_mode
+        if not stat.S_ISREG(mode) or (os.name == "posix" and mode & 0o077):
+            raise ValueError("账号文件须为私有普通文件（Linux 使用 chmod 600）。")
+        for number, line in enumerate(fp, 1):
+            fields = line.split()
+            if len(fields) != 3 or fields[0] in accounts:
+                raise ValueError(f"账号文件第 {number} 行格式错误或编号重复。")
+            uid, login, password = fields
+            if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{2,31}", login):
+                raise ValueError(f"账号文件第 {number} 行登录名无效。")
+            if not 20 <= len(password) <= 128 or len(set(password)) < 10:
+                raise ValueError(f"账号文件第 {number} 行请使用至少 20 位的随机密码。")
+            accounts[uid] = (login, password)
+    expected = {"u-a01", "u-t01", "u-t02", *(f"u-s{i:02}" for i in range(1, 9))}
+    if accounts.keys() != expected:
+        raise ValueError("请按原编号提供全部 11 个账号。")
+    names = {login.lower() for login, _ in accounts.values()}
+    if len(names) != len(accounts) or names.intersection(uid[2:] for uid in expected):
+        raise ValueError("登录名不能重复或使用本机演示名。")
+    if len({password for _, password in accounts.values()}) != len(accounts):
+        raise ValueError("每个账号须使用不同的密码。")
+    return accounts
 
 
 def backup(compose, directory, upgrading):
@@ -66,6 +97,15 @@ def main():
     env = DEPLOY / ".local" / f"{project}.env"
     pending_env = env.with_suffix(".initializing")
     fresh = action in {"demo", "restore"}
+    accounts = None
+    if action == "demo":
+        path = env.parent / "accounts.txt"
+        # A broken link to a private roster must never enable the development logins.
+        if path.is_symlink() or path.exists():
+            try:
+                accounts = read_accounts(path)
+            except ValueError as exc:
+                parser.error(str(exc))
     volumes = subprocess.check_output(["docker", "volume", "ls", "--format", "{{.Name}}"], text=True)
     present = {project + "_pgdata", project + "_files"}.intersection(volumes.splitlines())
     if fresh:
@@ -113,7 +153,10 @@ def main():
             restore(compose, directory)
         compose(*RUN, "alembic", "upgrade", "head")
         if action == "demo":
-            compose(*RUN, "python", "demo.py")
+            if accounts is None:
+                compose(*RUN, "python", "demo.py")
+            else:
+                compose(*RUN, "python", "demo.py", "--accounts", input=json.dumps(accounts).encode())
         if fresh:
             config.rename(env)
             config = env

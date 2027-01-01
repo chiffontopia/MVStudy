@@ -6,11 +6,15 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from deploy.stack import read_accounts
 
 # Public development fixtures from platform.seed; never use these for a real deployment.
 ACCOUNTS = {
@@ -39,7 +43,7 @@ def path_id(value):
     return value
 
 
-def client(base):
+def client(base, accounts=ACCOUNTS):
     # The fixture credentials must never go through a proxy or to a redirect target.
     opener = build_opener(ProxyHandler({}), NoRedirect())
     tokens = {}
@@ -78,7 +82,7 @@ def client(base):
 
     require(b'id="app"' in call("/", raw=True), "Vue 网关没有返回应用页面")
     require(call("/health").get("status") == "ok", "匿名健康探针未就绪")
-    for actor, (login, password) in ACCOUNTS.items():
+    for actor, (login, password) in accounts.items():
         tokens[actor] = call("/login", method="POST", data={"login": login, "password": password})["access_token"]
         role = "student" if actor == "other" else actor
         require(call("/me", actor)["role_id"] == role, f"{actor} 登录角色不符")
@@ -148,7 +152,7 @@ def read_records(call, refs):
     }
 
 
-def exercise(call):
+def exercise(call, accounts=ACCOUNTS):
     started = datetime.now(timezone.utc)
     cases = call("/cases?limit=50", "student")["items"]
     course = [c for c in cases if c["case_id"].startswith("cv-")]
@@ -241,7 +245,7 @@ def exercise(call):
     print("E3：班级 c1，4 应交，1 已交，完成率 25%，运行成功率 100%")
     return {
         "recorded_at": datetime.now(timezone.utc).isoformat(),
-        "roles": {role: fixture[0] for role, fixture in ACCOUNTS.items()},
+        "roles": {role: fixture[0] for role, fixture in accounts.items()},
         "answer": answer,
         "weekly": weekly,
         "refs": refs,
@@ -254,6 +258,7 @@ def main():
     parser.add_argument("base", help="隔离部署的 http://127.0.0.1:端口")
     parser.add_argument("receipt", type=Path, help="演练结果 JSON；仅包含合成数据")
     parser.add_argument("--check", action="store_true", help="只以原编号重新核对已有记录，不创建业务数据")
+    parser.add_argument("--accounts", type=Path, help="隔离演练的私有账号文件，默认使用本机开发账号")
     args = parser.parse_args()
     base = args.base.rstrip("/")
     if match := re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})", base):
@@ -262,9 +267,14 @@ def main():
     else:
         parser.error("仅允许 http://127.0.0.1:端口")
     try:
+        accounts = ACCOUNTS
+        if args.accounts:
+            roster = read_accounts(args.accounts)
+            accounts = {"admin": roster["u-a01"], "teacher": roster["u-t01"],
+                        "student": roster["u-s01"], "other": roster["u-s05"]}
         if args.check:
             receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
-            call = client(base)
+            call = client(base, accounts)
             actual = read_records(call, receipt["refs"])
             # Receipts before migration 0013 used these fixed submission rules.
             assignment = receipt["records"]["assignment"]
@@ -282,7 +292,7 @@ def main():
             print("按原编号读回任务、提交、成绩、评审与运行；附件和产物字节一致，原时间窗周报指标一致")
         else:
             require(args.receipt.parent.is_dir() and not args.receipt.exists(), "结果目录须存在且结果文件不能已存在")
-            receipt = exercise(client(base))
+            receipt = exercise(client(base, accounts), accounts)
             with args.receipt.open("x", encoding="utf-8") as f:
                 json.dump(receipt, f, ensure_ascii=False, indent=2)
                 f.write("\n")

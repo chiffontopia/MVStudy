@@ -1,8 +1,30 @@
-# 本机交付与恢复演练
+# 演示部署与恢复
 
-这是带演示账号的独立平台。使用 Docker Desktop（Linux 容器，支持 Compose `--wait`、`start_interval`）和 Python 3.12+。从仓库根运行。首次构建需要联网拉取镜像、npm、PyPI 和 Debian 依赖；日常启动复用已有镜像。
+使用 Docker（Linux 容器，支持 Compose `--wait`、`start_interval`）和 Python 3.12+。从仓库根运行。首次构建需要联网拉取镜像、npm、PyPI 和 Debian 依赖；日常启动复用已有镜像。
 
-## 打开平台
+## 服务器首次初始化前：换掉本机账号
+
+服务器上从 `~/mvstudy/app` 操作。账号文件为 `~/mvstudy/private/accounts.txt`，目录权限 700、文件权限 600。只在自己的终端查看，不要提交或发到聊天里。每行三列，用空格分开：
+
+1. 内部编号：保留 `u-a01`、`u-t01`–`u-t02`、`u-s01`–`u-s08` 共 11 行，不改动编号。第一位教师和前四名学生在一班，其余师生在二班。
+2. 登录名：以英文字母开头，3–32 位，可用字母、数字、下划线和连字符，不能重复或用本机演示名。
+3. 密码：各自独立生成，20–128 位，无空白，至少 10 种不同字符。可用 `python3 -c 'import secrets; print(secrets.token_urlsafe(18))'` 单独生成一个新密码。
+
+```bash
+cd ~/mvstudy/app
+nano ../private/accounts.txt
+# 仅首次布置源码时建链接；已建好则不用重复。
+mkdir -p -m 700 deploy/.local
+ln -s "$HOME/mvstudy/private/accounts.txt" deploy/.local/accounts.txt
+# 校验不连接数据库，不打印密码。应显示 11。
+python3 -c 'from deploy.stack import DEPLOY, read_accounts; print(len(read_accounts(DEPLOY / ".local/accounts.txt")))'
+```
+
+确认链接及校验结果后，在决定部署时执行 `test -f deploy/.local/accounts.txt && sudo python3 deploy/stack.py demo`。只绑定服务器的 `127.0.0.1:18033`。**没有配置文件或链接的普通源码目录会使用下面的本机账号**；链接失效、权限过宽或内容无效会中止。初始化通过标准输入传入账号，数据库只存密码摘要。不要把本机数据库备份恢复到新服务器代替初始化，那会一并恢复本机账号。
+
+账号文件仅在首次 `demo` 读取。已有库时编辑它、执行 `up` 或升级都不会改密码；后台目前也不能重置密码。需改已有登录名或密码时，先备份，再按内部编号单独更新库中的登录名和密码摘要，不要重建卷。改密不会自动注销旧令牌。替换源码时保留 `deploy/.local` 和外部私有目录。
+
+## 打开本机平台
 
 ```powershell
 # 仅首次：创建独立项目、迁移空库、初始化演示账号和 15 个自制案例
@@ -30,7 +52,7 @@ python deploy/stack.py down
 python deploy/stack.py up
 ```
 
-每个 `--port` 对应独立项目 `mvstudy-端口`、数据库卷和 F1 文件卷。端口默认 18033，只有网关映射到本机回环地址。保留 `deploy/.local/mvstudy-端口.env` 中自动生成的数据库和 JWT 配置，不要提交或共享。只有首次 `demo` 会按现有平台种子创建账号、给师生保留原权限并增加 `run.create`、以 u-t01 导入课程。禁止把演示账号用于公网。
+每个 `--port` 对应独立项目 `mvstudy-端口`、数据库卷和 F1 文件卷。端口默认 18033，只有网关映射到本机回环地址。保留 `deploy/.local/mvstudy-端口.env` 中自动生成的数据库和 JWT 配置，不要提交或共享。只有首次 `demo` 会创建账号、给师生保留原权限并增加 `run.create`、以 u-t01 导入课程。禁止把本机默认账号用于公网。
 
 ## 备份、验证、升级
 
@@ -61,7 +83,7 @@ docker compose -p mvstudy-18034 --env-file deploy/.local/mvstudy-18034.initializ
 
 ## 通过同一网关重放答辩
 
-仅在隔离演示数据中使用。首次命令会新增一次真实运行、一份任务、一份提交、评审和评分。验收文件只用于记录合成数据及核对结果，不代替备份。`--check` 不创建业务记录。
+仅在隔离演示数据中使用。首次命令会新增一次真实运行、一份任务、一份提交、评审和评分。验收文件只用于记录合成数据及核对结果，不代替备份。`--check` 不创建业务记录。使用私有账号的隔离实例时，以下每条验收命令都要追加 `--accounts deploy/.local/accounts.txt`。
 
 ```powershell
 python tools/verify_deployment.py http://127.0.0.1:18033 .before.json

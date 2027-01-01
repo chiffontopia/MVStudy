@@ -65,7 +65,7 @@ MEMBERSHIPS = (
 )
 
 
-def seed(session: Session) -> dict[str, int]:
+def seed(session: Session, *, accounts=ACCOUNTS) -> dict[str, int]:
     """按固定键补齐缺失行；已存在的一律跳过。"""
     created = {"roles": 0, "classes": 0, "users": 0, "members": 0}
 
@@ -81,7 +81,7 @@ def seed(session: Session) -> dict[str, int]:
 
     session.flush()
 
-    for user_id, login_name, display_name, role_id, password in ACCOUNTS:
+    for user_id, login_name, display_name, role_id, password in accounts:
         if session.scalar(select(User.user_id).where(User.login == login_name)) is None:
             session.add(
                 User(
