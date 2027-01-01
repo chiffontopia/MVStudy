@@ -51,7 +51,7 @@ def current_cases(session, actor, ids):
 
 
 def _words(text):
-    # shortcut: literal words and Chinese bigrams, add mapped concepts in ticket 39.
+    # shortcut: literal words and Chinese bigrams for explicitly selected material, extend if lexical coverage is insufficient.
     return set(re.findall(r"[a-z0-9]+", text.lower())) | set(re.findall(r"(?=([一-龯]{2}))", text))
 
 
@@ -63,7 +63,7 @@ def _passages(material):
     return ()
 
 
-def collect_case_evidence(factory, owner_id, cases, question):
+def collect_case_evidence(factory, owner_id, cases, question, *, recommended=None):
     terms = _words(question)
     if "阈值" in question:
         terms.update(("low", "high"))
@@ -72,12 +72,28 @@ def collect_case_evidence(factory, owner_id, cases, question):
     with factory() as session:
         actor = load_current_actor(session, owner_id)
         for selection in cases:
-            case = _read_case(session, actor, **selection)
+            recommendation = None
+            if recommended is not None:
+                try:
+                    case = read_case(session, actor, selection["case_id"], None)
+                except CatalogError:
+                    if not citations:
+                        break
+                    continue
+                if case["version"] != selection["version"]:
+                    if not citations:
+                        break
+                    continue
+                recommendation = recommended[selection["case_id"]]
+            else:
+                case = _read_case(session, actor, **selection)
             matching = []
             readable = missing = False
             for item in case["materials"]:
                 # C1 allows staff to read more; the outbound permission does not.
                 if item["visibility"] != "course" or item["kind"] not in {"lecture", "exercise"}:
+                    continue
+                if recommendation and item["kind"] != recommendation[2][0]:
                     continue
                 try:
                     material = read_material(session, actor, **selection, material_id=item["material_id"])
@@ -91,7 +107,8 @@ def collect_case_evidence(factory, owner_id, cases, question):
                     continue
                 readable = True
                 for index, locator, content in _passages(material):
-                    score = len(terms & _words(f"{locator} {content}"))
+                    score = (2 if locator == recommendation[2][1] else 0) if recommendation else (
+                        len(terms & _words(f"{locator} {content}")))
                     if score < 2 or not content.strip():
                         continue
                     try:
@@ -109,8 +126,18 @@ def collect_case_evidence(factory, owner_id, cases, question):
                     excerpts.append(data)
                     citations.append({**metadata, "material_id": material_id, "locator": locator,
                                       "section": index})
+                    if recommendation:
+                        mode, reason, _ = recommendation
+                        citations[-1].update(
+                            recommendation="primary" if len(citations) == 1 else "support",
+                            recommendation_reason=("流程使用：" if mode == "用" else
+                                                   "对照：" if mode == "辨" else "") + reason,
+                        )
                     break
             else:
                 reason = "budget" if matching else "missing" if missing else "no_match" if readable else "no_material"
                 notices.append({**metadata, "reason": reason})
+            if recommended is not None and not citations:
+                # Missing main evidence cannot promote an auxiliary or contrast.
+                break
     return excerpts, citations, notices

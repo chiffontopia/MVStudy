@@ -125,7 +125,7 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 | 事件 | 业务负载 |
 |---|---|
 | tool.started / tool.completed / tool.failed | call_id、已校验的工具名；结束时附可显示状态或安全错误。只报告实际调用，不流出内部推理、原始工具参数或文件 |
-| citation / artifact.created | 本轮已核验的 case_id、version、material_id、locator，及案例 title、章节序号 section（Markdown 从 1 起，0 表示全文）；或带来源、单位的本地测量结果。仅本轮展示 |
+| citation / artifact.created | 本轮已核验的 case_id、version、material_id、locator，及案例 title、章节序号 section（Markdown 从 1 起，0 表示全文）；或带来源、单位的本地测量结果。自动推荐的 citation 另带 `recommendation`（primary / support）与 `recommendation_reason`；仅本轮展示 |
 | action.required | kind 为 needs_input 或 experiment_draft；给缺项或待应用的参数变更与 base_revision，不能代表已入队 |
 | message.delta | 追加正文 text。按回合路由，同一 seq 不重复追加 |
 | turn.completed / turn.failed | 前者 status 为 completed 或 stopped；完成时可附 `case_evidence: [{case_id,version,title,reason}]`（missing / no_material / no_match / budget）。后者给 code、message。先落终态再通知，追问或草稿也可正常结束本轮 |

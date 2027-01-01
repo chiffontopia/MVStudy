@@ -1,0 +1,149 @@
+{
+ "concepts": {
+  "image_pixel_coordinates": "图像像素坐标",
+  "bounding_box_geometry": "矩形框几何",
+  "chessboard_inner_corners": "棋盘格内角点",
+  "gaussian_filtering": "高斯滤波",
+  "smoothing_kernel_scale": "平滑尺度与细节保留",
+  "grayscale_histogram": "灰度直方图",
+  "histogram_equalization": "全局直方图均衡化",
+  "pixelwise_weighted_blending": "逐像素加权混合",
+  "intensity_thresholding": "灰度阈值分割",
+  "binary_mask": "二值掩膜与前景极性",
+  "otsu_thresholding": "大津法自动选阈",
+  "hsv_color_space": "HSV 颜色空间",
+  "hsv_range_segmentation": "HSV 范围分割",
+  "structuring_element": "形态学结构元素",
+  "morphological_erosion": "形态学腐蚀",
+  "morphological_dilation": "形态学膨胀",
+  "morphological_opening": "形态学开运算",
+  "morphological_closing": "形态学闭运算",
+  "pixel_connectivity": "前景像素连通性",
+  "connected_component_labeling": "连通域标记",
+  "component_pixel_area": "连通域像素面积",
+  "character_candidate_localization": "字符候选区定位",
+  "external_contour_extraction": "外轮廓提取",
+  "contour_geometric_area": "轮廓几何面积",
+  "image_gradient": "图像梯度",
+  "derivative_vs_edge_direction": "方向导数与边缘走向",
+  "image_gradient_magnitude": "梯度幅值",
+  "sobel_operator": "Sobel 算子",
+  "gradient_response_thresholding": "梯度响应筛选",
+  "horizontal_difference": "水平邻点绝对差",
+  "dual_threshold_classification": "双阈值强弱分档",
+  "non_maximum_suppression": "边缘非极大值抑制",
+  "hysteresis_thresholding": "滞后阈值与弱边追踪",
+  "canny_edge_detection": "Canny 边缘检测",
+  "local_feature_distinctiveness": "局部特征的可区分性",
+  "orb_keypoint_detection": "ORB 关键点检测",
+  "feature_descriptor": "局部特征描述子",
+  "harris_corner_response": "Harris 角点响应",
+  "relative_response_thresholding": "相对响应阈值",
+  "hough_voting": "霍夫参数空间投票",
+  "probabilistic_hough_lines": "概率霍夫线段检测"
+ },
+ "cases": {
+  "cv-01-preprocess": [1, {
+    "gaussian_filtering": ["核", "高斯邻域加权能压低孤立亮点，成片亮区的中心受影响较小。", ["lecture", "噪点为什么能越过阈值"]],
+    "smoothing_kernel_scale": ["核", "固定灰度阈值，比较三种核尺寸下噪点、细线与亮区的变化。", ["lecture", "先平滑，后分割"]],
+    "intensity_thresholding": ["用", "比较的是平滑后的灰度，条件为 ≥ threshold；不能直接按原图灰度判定。", ["lecture", "先平滑，后分割"]],
+    "binary_mask": ["用", "输出 0/255 掩膜，按白色前景像素数比较结果。", ["exercise", "正文"]],
+    "morphological_opening": ["辨", "两案都能减小孤立亮点的影响；此处先平滑灰度，08 是在前景上做开运算。", ["lecture", "对照结果"]]
+  }],
+  "cv-02-camera-calib": [1, {
+    "chessboard_inner_corners": ["核", "网格按内交点列、行传参；还需与实物点配对才能继续标定。", ["lecture", "标定的第一步：建立点的对应关系"]],
+    "image_pixel_coordinates": ["用", "补白 8 像素后，检测坐标减去偏移再画回原图。", ["lecture", "按列、行传入尺寸"]]
+  }],
+  "cv-03-image-annotate": [1, {
+    "image_pixel_coordinates": ["核", "先确定左上原点与两轴方向，再计算标注位置。", ["lecture", "用像素坐标框住中心零件"]],
+    "bounding_box_geometry": ["核", "从图像中心和框宽高推端点；本例 Pillow 矩形包含右下端点。", ["lecture", "从宽高推回两个端点"]]
+  }],
+  "cv-04-binary-segment": [1, {
+    "intensity_thresholding": ["核", "在原灰度上判断 ≥ threshold；练习用 150 与 151 检验等号的影响。", ["lecture", "观察等号的作用"]],
+    "binary_mask": ["核", "比较实心前景、反选与调高阈值；反选交换类别，不移动分界。", ["lecture", "把灰度判定变成一张掩膜"]]
+  }],
+  "cv-05-template-ocr": [1, {
+    "pixel_connectivity": ["核", "八邻域允许斜角相接的笔画连在一起；不把八邻域当作唯一规则。", ["lecture", "OCR 之前，先找可能的字符"]],
+    "connected_component_labeling": ["核", "给连通的前景编号，统计表第 0 行代表背景。", ["lecture", "OCR 之前，先找可能的字符"]],
+    "component_pixel_area": ["核", "min_area 检查单个区域的前景像素数，满足 ≥ 才保留，不能用框宽乘高代替。", ["lecture", "从区域筛选到外框"]],
+    "character_candidate_localization": ["核", "观察小亮点和细笔画是否被误筛；外框只定位候选字符。", ["lecture", "判断定位效果"]],
+    "bounding_box_geometry": ["用", "用统计得到的左上角和宽高绘框，与 03 给定中心的来源不同。", ["lecture", "从区域筛选到外框"]],
+    "intensity_thresholding": ["用", "先自动选出阈值再切分灰度；阈值不是 min_area。", ["lecture", "OCR 之前，先找可能的字符"]],
+    "binary_mask": ["用", "先确定前景极性，再给二值掩膜中的前景编号。", ["lecture", "从区域筛选到外框"]],
+    "otsu_thresholding": ["用", "Otsu 从灰度分布选阈；此处没有推导选阈准则或单独比较选阈算法。", ["lecture", "OCR 之前，先找可能的字符"]],
+    "grayscale_histogram": ["前", "若不理解“从分布选阈”，先看 10 如何统计各灰度出现次数。", ["lecture", "OCR 之前，先找可能的字符"]],
+    "contour_geometric_area": ["辨", "同名 min_area 在 15 比较轮廓多边形面积，不能把那一案的数值直接搬来。", ["lecture", "从区域筛选到外框"]]
+  }],
+  "cv-06-sobel": [1, {
+    "image_gradient": ["核", "比较窗格内部和跨过边界时的响应，区分变化率与亮度。", ["lecture", "导数方向和边缘方向相同吗"]],
+    "derivative_vs_edge_direction": ["核", "改 x、y 观察窗框；沿 x 求变化，突出的是竖直边缘。", ["lecture", "导数方向和边缘方向相同吗"]],
+    "image_gradient_magnitude": ["核", "both 用横纵梯度的欧氏幅值，单方向用绝对值，白像素数不能直接相加。", ["lecture", "合并两种响应"]],
+    "sobel_operator": ["核", "用 Sobel 分别求横纵导数；浮点结果保留符号和超过 255 的响应。", ["lecture", "合并两种响应"]],
+    "gradient_response_thresholding": ["核", "达到阈值的响应才显示为白色；这里的 80 不是原图灰度。", ["lecture", "合并两种响应"]]
+  }],
+  "cv-07-orb": [1, {
+    "local_feature_distinctiveness": ["核", "比较平坦底色、均匀直线和图案转角，解释关键点的位置分布。", ["lecture", "给图像留下可重复寻找的路标"]],
+    "orb_keypoint_detection": ["核", "多尺度检测后按响应保留；max_features 是上限，近邻标记可能重叠。", ["lecture", "检测、排序、保留"]],
+    "feature_descriptor": ["用", "示例同时计算描述子，只画关键点；没有第二张图做匹配。", ["lecture", "检测、排序、保留"]]
+  }],
+  "cv-08-morphology": [1, {
+    "structuring_element": ["核", "以方形结构元素是否能放入白区解释细节去留，不是高斯滤波权重。", ["lecture", "钥匙上的孤点、断缝和细线"]],
+    "morphological_erosion": ["核", "白色前景要能容下结构元素；腐蚀是开、闭运算中的一个步骤。", ["lecture", "钥匙上的孤点、断缝和细线"]],
+    "morphological_dilation": ["核", "膨胀扩张白色前景，与腐蚀的顺序决定组合操作。", ["lecture", "钥匙上的孤点、断缝和细线"]],
+    "morphological_opening": ["核", "先腐蚀后膨胀；比较小白点与细线是否一起消失。", ["lecture", "两种操作顺序"]],
+    "morphological_closing": ["核", "先膨胀后腐蚀，检查窄黑缝能否补上。", ["lecture", "两种操作顺序"]],
+    "intensity_thresholding": ["用", "按灰度大于零转成二值图，没有独立的阈值调节练习。", ["lecture", "两种操作顺序"]],
+    "binary_mask": ["用", "非零为前景，图外按黑色处理；两种操作使用同一输入来比较。", ["lecture", "两种操作顺序"]],
+    "gaussian_filtering": ["辨", "这里的核定义邻域形状，不做 01 那种按距离加权的灰度平均。", ["lecture", "两种操作顺序"]]
+  }],
+  "cv-09-edge": [1, {
+    "horizontal_difference": ["核", "取右邻与左邻灰度差的绝对值，首尾列缺邻点保持黑色。", ["lecture", "用左右两个邻点判断边界"]],
+    "dual_threshold_classification": ["核", "对差值分档：低于 low 为黑，达到 high 为白，中间为灰色 128。", ["lecture", "将差值分成三档"]],
+    "derivative_vs_edge_direction": ["用", "左右采样跨越竖边，上下沿响应弱，体现求差方向与边缘走向的关系。", ["lecture", "用左右两个邻点判断边界"]],
+    "hysteresis_thresholding": ["辨", "明确未追踪弱边；灰色是输出等级，不表示已连接至强边。", ["lecture", "读出方向与强度"]],
+    "canny_edge_detection": ["辨", "与 Canny 对照：这里只做水平差分和分档，没有细化与弱边追踪。", ["lecture", "读出方向与强度"]]
+  }],
+  "cv-10-equalize": [1, {
+    "grayscale_histogram": ["核", "区分灰度频数、实际有多少个灰度级和最小到最大灰度的跨度。", ["lecture", "让低对比度仪表更容易读"]],
+    "histogram_equalization": ["核", "根据累计比例重映射单通道灰度；增强已有差异不能找回缺失细节。", ["lecture", "让低对比度仪表更容易读"]],
+    "pixelwise_weighted_blending": ["核", "strength 控制均衡图的混合占比；练习用 0、50、100 对比灰度范围。", ["lecture", "从原图到均衡图"]]
+  }],
+  "cv-11-canny": [1, {
+    "dual_threshold_classification": ["核", "改动高低阈值，区分强响应起点和待判定的弱响应；分档只是中间步骤。", ["lecture", "从强边出发追踪弱边"]],
+    "hysteresis_thresholding": ["核", "比较同等强度的相连与孤立弱边，判断哪些能从强边接续。", ["lecture", "从强边出发追踪弱边"]],
+    "canny_edge_detection": ["核", "由梯度、细化和双阈值追踪得到黑白边缘图；示例直接调用 Canny。", ["lecture", "为什么同样暗的边，一条留下，一条消失"]],
+    "image_gradient": ["用", "先求梯度，再沿梯度方向判断局部峰值。", ["lecture", "为什么同样暗的边，一条留下，一条消失"]],
+    "gradient_response_thresholding": ["用", "阈值作用于梯度响应，不是每个像素的灰度。", ["lecture", "从强边出发追踪弱边"]],
+    "non_maximum_suppression": ["用", "沿梯度方向抑制非局部最大响应；作为流程环节，没有独立开关。", ["lecture", "为什么同样暗的边，一条留下，一条消失"]],
+    "image_gradient_magnitude": ["前", "若混淆响应强度与像素灰度，先借 06 理解幅值；两案的计算公式不必相同。", ["lecture", "从强边出发追踪弱边"]],
+    "horizontal_difference": ["辨", "明确对照水平差分，Canny 输出不保留中间灰色档。", ["lecture", "沿竖线检查连通性"]]
+  }],
+  "cv-12-hough-lines": [1, {
+    "hough_voting": ["核", "共线点给相近的 ρ、θ 参数投票；投票阈值与最短线段长度不同。", ["lecture", "从路面边缘中找直线"]],
+    "probabilistic_hough_lines": ["核", "对比 min_length 和 max_gap 的作用；长线段可能来自山脊，并不代表车道。", ["lecture", "控制线段的长度与间隔"]],
+    "image_pixel_coordinates": ["用", "以两端点的像素坐标画回检测线段。", null],
+    "canny_edge_detection": ["用", "先用固定阈值 50、150 的 Canny 提取边缘，后续投票才是本案重点。", ["lecture", "从路面边缘中找直线"]]
+  }],
+  "cv-13-harris": [1, {
+    "local_feature_distinctiveness": ["核", "沿不同方向移动窗口，对比平坦区、直边和拐角的变化。", ["lecture", "角点为什么比直边更好定位"]],
+    "harris_corner_response": ["核", "汇总邻域梯度，观察亮度不同的折角；着色像素数不等于角点数。", ["lecture", "角点为什么比直边更好定位"]],
+    "relative_response_thresholding": ["核", "quality 是最大正响应的百分比，严格高于界限才入选，不是保留点数的比例。", ["lecture", "用相对阈值保留强响应"]],
+    "morphological_dilation": ["用", "膨胀浮点响应图让小标记可见；这里不在二值掩膜上做开闭运算。", ["lecture", "用相对阈值保留强响应"]],
+    "image_gradient": ["用", "汇总小窗口内的梯度，不直接按像素亮度挑选角点。", ["lecture", "用相对阈值保留强响应"]],
+    "derivative_vs_edge_direction": ["前", "若不理解直边为什么难定位，建议先对照 06 横纵方向的响应。", ["lecture", "角点为什么比直边更好定位"]]
+  }],
+  "cv-14-hsv-segment": [1, {
+    "hsv_color_space": ["核", "解释 H、S、V 含义；本例 RGB 转 OpenCV 八位 HSV，H 为 0–179，S/V 为 0–255。", ["lecture", "用颜色选出绿色样片"]],
+    "hsv_range_segmentation": ["核", "三个闭区间同时满足才选中，明度下限固定为 50；比较色相与饱和度限制。", ["lecture", "同时限制三个通道"]],
+    "binary_mask": ["用", "输出 0/255 掩膜；要看入选位置，而非只看总白色面积。", ["lecture", "同时限制三个通道"]],
+    "intensity_thresholding": ["辨", "04 依据单通道灰度分割，本案联合判断三个通道；不能当作三个灰度阈值。", ["lecture", "同时限制三个通道"]]
+  }],
+  "cv-15-contours": [1, {
+    "external_contour_extraction": ["核", "只找最外层轮廓，内孔不形成另一个零件。", ["lecture", "在一堆亮区里数垫圈"]],
+    "contour_geometric_area": ["核", "min_area 比较轮廓几何面积，满足 ≥ 才保留；仅看外轮廓时孔也在包围范围内。", ["lecture", "用轮廓围成的面积过滤"]],
+    "intensity_thresholding": ["用", "灰度必须严格大于 threshold 才置白；等于 127 的处理与 04 不同。", ["lecture", "在一堆亮区里数垫圈"]],
+    "binary_mask": ["用", "先得到二值图，随后跟踪边界；最终画的是外轮廓。", ["lecture", "在一堆亮区里数垫圈"]],
+    "component_pixel_area": ["辨", "15 明确不是数白像素；05 才对每个连通域按前景像素数筛选。", ["lecture", "用轮廓围成的面积过滤"]]
+  }]
+ }
+}

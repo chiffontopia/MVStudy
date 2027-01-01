@@ -34,7 +34,10 @@ test("案例预选不发问、移除后可换成双案；只把当轮核验的�
       { ...base, role: "assistant", content: text, status: "completed" },
     );
     return new Response(event("turn.started", 1)
-      + (sent.length === 1 ? event("citation", 2, { ...current, material_id: "lesson-2", locator: "三档", section: 2 }) : "")
+      + event("citation", 2, sent.length === 1
+        ? { ...current, material_id: "lesson-2", locator: "三档", section: 2 }
+        : { ...canny, material_id: "lesson-11", locator: "弱边追踪", section: 2,
+            recommendation: "primary", recommendation_reason: "比较相连与孤立弱边。" })
       + event("message.delta", 3, { text })
       + event("turn.completed", 4, { status: "completed" }), { headers: { "Content-Type": "text/event-stream" } });
   }));
@@ -65,12 +68,14 @@ test("案例预选不发问、移除后可换成双案；只把当轮核验的�
   expect(wrapper.find('a[href*="invalid.example"]').exists()).toBe(false);
   expect(wrapper.find('button[aria-label^="移除"]').exists()).toBe(false);
 
-  await wrapper.get("textarea").setValue("通用问题");
+  await wrapper.get("textarea").setValue("同样暗的两条边为什么只留一条？");
   await wrapper.get("form").trigger("submit");
   await flushPromises();
   expect(sent[1].cases).toBeUndefined();
   expect(sent[1].conversation_id).toBe("c01");
-  expect(wrapper.findAll('a[href*="#sec-"]')).toHaveLength(1);
+  const recommendation = wrapper.get('a[href="/cases/cv-11-canny/versions/1#sec-lesson-11-2"]');
+  expect(recommendation.text()).toContain("主案例");
+  expect(recommendation.text()).toContain("比较相连与孤立弱边。");
   await router.push("/assistant?chat=new");
   await router.push("/assistant?chat=c01");
   await flushPromises();

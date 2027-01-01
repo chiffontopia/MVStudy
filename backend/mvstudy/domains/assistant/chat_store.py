@@ -141,11 +141,12 @@ def append_delta(factory, message_id, text):
         return result.rowcount == 1
 
 
-def finish_turn(factory, message_id, status):
+def finish_turn(factory, message_id, status, *, knowledge_ids=()):
     with factory.begin() as session:
         changed = session.scalar(update(Message).where(
             Message.message_id == message_id, Message.status == "streaming",
-        ).values(status=status, updated_at=func.now()).returning(Message.status))
+        ).values(status=status, updated_at=func.now(),
+                 knowledge_ids=list(knowledge_ids) if status == "completed" else []).returning(Message.status))
         return changed or session.scalar(select(Message.status).where(Message.message_id == message_id))
 
 

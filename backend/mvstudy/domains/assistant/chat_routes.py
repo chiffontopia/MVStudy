@@ -10,6 +10,9 @@ from time import monotonic
 from flask import Response, current_app, jsonify, request
 from sqlalchemy import func, select
 
+from .case_discovery import (
+    clarification, decide_discovery, discovery_dictionary, discovery_scope, recommend_cases,
+)
 from .case_evidence import collect_case_evidence, current_cases, selected_cases
 from .chat_model import check_teaching_text, configured_chat_model, generate_answer
 from .chat_store import (
@@ -122,6 +125,7 @@ def register_chat(api, actor_provider):
         conversation_id, turn_id, question, cases = chat_input()
         factory = current_app.extensions["session_factory"]
         excerpts_enabled = current_app.config.get("ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED") is True
+        discovery_enabled = current_app.config.get("ASSISTANT_CHAT_DISCOVERY_ENABLED") is True
         deadline = monotonic() + TURN_TIMEOUT
         try:
             conversation_id, message_id, context, settings = accept_turn(
@@ -142,19 +146,37 @@ def register_chat(api, actor_provider):
             seq = 1
             citations = []
             notices = []
+            knowledge_ids = []
             failure = ("chat_failed", "回答未完成，可以继续提问。")
 
             async def answer():
-                nonlocal citations, notices
+                nonlocal citations, notices, knowledge_ids
                 summary = await refresh_summary(factory, owner_id, conversation_id, message_id, context, settings, deadline)
                 if turn_status(factory, message_id) != "streaming":
                     return
                 inputs = teaching_input(summary, context.recent, question)
-                if cases and excerpts_enabled:
-                    excerpts, citations, notices = collect_case_evidence(factory, owner_id, cases, question)
+                selections, recommended = cases, None
+                if not cases and discovery_enabled and excerpts_enabled:
+                    role, scope = discovery_scope(factory, owner_id)
+                    mapped = await decide_discovery(settings, summary, context.recent, question, role,
+                                                     discovery_dictionary(scope), deadline)
+                    if turn_status(factory, message_id) != "streaming":
+                        return
+                    if mapped:
+                        kind, primary, related = mapped
+                        if kind == "clarify":
+                            yield clarification(related)
+                            return
+                        if primary:
+                            selections, recommended = recommend_cases(scope, kind, primary, related)
+                if selections and excerpts_enabled:
+                    excerpts, citations, notices = collect_case_evidence(factory, owner_id, selections, question,
+                                                                          recommended=recommended)
                     if excerpts:
                         inputs.insert(-1, {"role": "user", "content": json.dumps(
                             {"course_excerpts": excerpts}, ensure_ascii=False)})
+                        if recommended is not None:
+                            knowledge_ids = [primary, *related]
                     if turn_status(factory, message_id) != "streaming":
                         return
                 remaining = deadline - monotonic()
@@ -187,7 +209,9 @@ def register_chat(api, actor_provider):
                                 try:
                                     delta = pending.result()
                                 except StopAsyncIteration:
-                                    status = finish_turn(factory, message_id, "completed" if monotonic() < deadline else "failed")
+                                    status = finish_turn(factory, message_id,
+                                                         "completed" if monotonic() < deadline else "failed",
+                                                         knowledge_ids=knowledge_ids)
                                     break
                                 finally:
                                     pending = None

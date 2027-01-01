@@ -18,7 +18,10 @@ export type Message = {
 
 export type CaseSelection = { case_id: string; version: number };
 export type CaseReference = CaseSelection & { title: string };
-export type Citation = CaseReference & { material_id: string; locator: string; section: number };
+export type Citation = CaseReference & {
+  material_id: string; locator: string; section: number;
+  recommendation?: "primary" | "support"; recommendation_reason?: string;
+};
 export type EvidenceNotice = CaseReference & { reason: "missing" | "no_match" | "no_material" | "budget" };
 
 export type Transcript = Conversation & { messages: Message[] };
@@ -75,6 +78,9 @@ function isCitation(value: Citation) {
     && Number.isSafeInteger(value.version) && value.version > 0
     && typeof value.material_id === "string" && identifier.test(value.material_id)
     && typeof value.locator === "string" && typeof value.title === "string"
+    && (value.recommendation === undefined && value.recommendation_reason === undefined
+      || (value.recommendation === "primary" || value.recommendation === "support")
+        && typeof value.recommendation_reason === "string" && value.recommendation_reason.length > 0)
     && Number.isSafeInteger(value.section) && value.section >= 0;
 }
 

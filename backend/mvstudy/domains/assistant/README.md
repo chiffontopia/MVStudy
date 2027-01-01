@@ -70,6 +70,12 @@ $env:PYTHONPATH = "backend"
 
 [六回合场景](../../../../tests/test_assistant_tools.py)和[固定、真实模型分开的验收记录](../../../../.scratch/mvstudy/issues/28-all-tools.md)可供复查。重新向供应方发请求前，需重新确认额度与可发送的内容。
 
+### 聊天自动推荐（G3）
+
+课程摘录与自动推荐的许可分开。获准后，在 G3 的模型配置之外设置 `ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED=1` 与 `ASSISTANT_CHAT_DISCOVERY_ENABLED=1`。未选案例时，助教从获准的上下文和可见版本词典识别知识点；显式选定的案例仍按所选版本取材。两项默认关闭，不影响 G1。
+
+校对课程新版时，对照[知识清单](../../../../docs/task-06-knowledge-map-v1.md)更新 [结构化画像](knowledge_map_v1.json)的版本、关系与可引用讲义/练习定位。只有源码位置的关系保留在画像供双向校对，不作为讲义摘录推荐。
+
 ## 宿主装配边界
 
 `mvstudy.domains.assistant.create_assistant_blueprint` 供正式宿主注册，不能挂到匿名的 review demo：

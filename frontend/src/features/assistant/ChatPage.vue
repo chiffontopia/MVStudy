@@ -394,8 +394,9 @@ async function send() {
             <RouterLink v-for="source in sources[item.turn_id]" :key="source.material_id" class="citation"
                         :to="sourcePath(source, '#' + caseSourceAnchor(source.material_id, source.section))"
                         target="_blank" rel="noopener">
-              <span>{{ source.locator }}</span>
+              <span><span v-if="source.recommendation" class="recommendation">{{ source.recommendation === "primary" ? "主案例" : "辅助案例" }} · </span>{{ source.locator }}</span>
               <small :title="versionLabel(source)"><span class="case-title">{{ source.title }}</span><span class="case-version">v{{ source.version }}</span></small>
+              <span v-if="source.recommendation" class="recommendation-reason">{{ source.recommendation_reason }}</span>
             </RouterLink>
           </nav>
           <p v-for="entry in caseNotices[item.turn_id]" :key="entry.case_id" class="chat-quiet case-notice">
@@ -492,6 +493,8 @@ async function send() {
 .chat-citations { display: grid; gap: 5px; }
 .citation { display: grid; gap: 2px; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 10px; color: var(--accent); text-decoration: none; }
 .citation small, .case-notice { color: var(--muted); font-size: 12px; }
+.recommendation { font-weight: 600; }
+.recommendation-reason { color: var(--ink); font-size: 13px; }
 .citation small { display: flex; align-items: baseline; gap: 5px; }
 .citation:hover, .remove-case:hover { background: var(--soft); }
 .citation:focus-visible, .remove-case:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
