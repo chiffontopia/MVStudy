@@ -395,7 +395,7 @@ async function send() {
                         :to="sourcePath(source, '#' + caseSourceAnchor(source.material_id, source.section))"
                         target="_blank" rel="noopener">
               <span>{{ source.locator }}</span>
-              <small :title="versionLabel(source)"><span class="case-title">{{ source.title }}</span> v{{ source.version }}</small>
+              <small :title="versionLabel(source)"><span class="case-title">{{ source.title }}</span><span class="case-version">v{{ source.version }}</span></small>
             </RouterLink>
           </nav>
           <p v-for="entry in caseNotices[item.turn_id]" :key="entry.case_id" class="chat-quiet case-notice">
@@ -424,7 +424,7 @@ async function send() {
           <button v-for="item in picks" :key="item.case_id" class="case-label remove-case"
                   :aria-label="'移除 ' + versionLabel(item)" type="button" :disabled="sending"
                   @click="removeCase(item.case_id)">
-            <span class="case-title" :title="item.title">{{ item.title }}</span> v{{ item.version }}<span aria-hidden="true">×</span>
+            <span class="case-title" :title="item.title">{{ item.title }}</span><span class="case-version">v{{ item.version }}</span><span aria-hidden="true">×</span>
           </button>
         </div>
         <div class="chat-input-row">
@@ -488,6 +488,7 @@ async function send() {
 .case-label { color: var(--accent); background: #f5f8fd; border: 1px solid #d8e5f6; border-radius: 7px; padding: 3px 8px; max-width: 100%; overflow-wrap: anywhere; }
 .remove-case { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; cursor: pointer; }
 .case-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; text-align: start; }
+.case-version { flex: none; white-space: nowrap; }
 .chat-citations { display: grid; gap: 5px; }
 .citation { display: grid; gap: 2px; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 10px; color: var(--accent); text-decoration: none; }
 .citation small, .case-notice { color: var(--muted); font-size: 12px; }

@@ -64,7 +64,10 @@ async function reviseCase() {
     await select.selectOption(edge);
     await select.selectOption(canny);
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth === innerWidth);
+    const versionsStayOnOneLine = () => page.locator(".case-version").evaluateAll(elements => elements.length === 2
+      && elements.every(element => getComputedStyle(element).whiteSpace === "nowrap"));
     assert(await fits());
+    assert(await versionsStayOnOneLine());
     assert(await input.evaluate(element => element.getBoundingClientRect().bottom <= innerHeight));
     const question = "比较 09 和 11 的双阈值：中间强度的弱边怎么处理？";
     await input.fill(question);
@@ -72,6 +75,7 @@ async function reviseCase() {
     await input.press("Enter");
     const sources = page.getByRole("navigation", { name: "课程依据" });
     await sources.waitFor();
+    assert(await versionsStayOnOneLine());
     assert.deepEqual(sent[0].cases, [{ case_id: edge, version: current }, { case_id: canny, version: 1 }]);
     const cases = [[edge, current, "将差值分成三档"], [canny, 1, "从强边出发追踪弱边"]];
     for (const [caseId, version, locator] of cases) {
