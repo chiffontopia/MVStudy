@@ -42,10 +42,12 @@ test("案例预选不发问、移除后可换成双案；只把当轮核验的�
   setToken("fixture-token");
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: "/assistant", component: AssistantEntry },
+    { path: "/login", component: { template: "<div/>" } },
     { path: "/cases/:caseId/versions/:version", name: "case-detail", component: { template: "<div/>" } },
   ] });
   await router.push("/assistant?chat=new&case_id=cv-09-edge&version=1");
   const wrapper = mount(RouterView, { global: { plugins: [router] } });
+  await vi.dynamicImportSettled();
   await flushPromises();
   expect(sent).toHaveLength(0);
   expect(wrapper.get<HTMLTextAreaElement>("textarea").element.value).toBe("");

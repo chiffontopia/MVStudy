@@ -388,14 +388,14 @@ async function send() {
             <RouterLink v-for="source in item.referenced_cases" :key="source.case_id" class="case-label"
                         :to="sourcePath(source)" target="_blank" rel="noopener">{{ versionLabel(source) }}</RouterLink>
             <span v-if="(item.referenced_case_ids?.length ?? 0) > (item.referenced_cases?.length ?? 0)"
-                  class="chat-quiet">部分案例无法读取</span>
+                  class="chat-quiet">有案例无法读取</span>
           </div>
           <nav v-if="item.role === 'assistant' && sources[item.turn_id]?.length" class="chat-citations" aria-label="课程依据">
             <RouterLink v-for="source in sources[item.turn_id]" :key="source.material_id" class="citation"
                         :to="sourcePath(source, '#' + caseSourceAnchor(source.material_id, source.section))"
                         target="_blank" rel="noopener">
               <span>{{ source.locator }}</span>
-              <small>{{ versionLabel(source) }}</small>
+              <small :title="versionLabel(source)"><span class="case-title">{{ source.title }}</span> v{{ source.version }}</small>
             </RouterLink>
           </nav>
           <p v-for="entry in caseNotices[item.turn_id]" :key="entry.case_id" class="chat-quiet case-notice">
@@ -424,7 +424,7 @@ async function send() {
           <button v-for="item in picks" :key="item.case_id" class="case-label remove-case"
                   :aria-label="'移除 ' + versionLabel(item)" type="button" :disabled="sending"
                   @click="removeCase(item.case_id)">
-            <span>{{ versionLabel(item) }}</span><span aria-hidden="true">×</span>
+            <span class="case-title" :title="item.title">{{ item.title }}</span> v{{ item.version }}<span aria-hidden="true">×</span>
           </button>
         </div>
         <div class="chat-input-row">
@@ -487,10 +487,11 @@ async function send() {
 .message-cases, .case-compose { font-size: 13px; }
 .case-label { color: var(--accent); background: #f5f8fd; border: 1px solid #d8e5f6; border-radius: 7px; padding: 3px 8px; max-width: 100%; overflow-wrap: anywhere; }
 .remove-case { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; cursor: pointer; }
-.remove-case span:first-child { min-width: 0; text-align: start; }
+.case-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; text-align: start; }
 .chat-citations { display: grid; gap: 5px; }
 .citation { display: grid; gap: 2px; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 10px; color: var(--accent); text-decoration: none; }
 .citation small, .case-notice { color: var(--muted); font-size: 12px; }
+.citation small { display: flex; align-items: baseline; gap: 5px; }
 .citation:hover, .remove-case:hover { background: var(--soft); }
 .citation:focus-visible, .remove-case:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chat-input-row { display: flex; align-items: flex-end; gap: 10px; }
