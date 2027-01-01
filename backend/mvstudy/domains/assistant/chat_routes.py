@@ -4,16 +4,18 @@ import asyncio
 import json
 import logging
 import re
+from contextlib import aclosing
 from time import monotonic
 
 from flask import Response, current_app, jsonify, request
 from sqlalchemy import func, select
 
-from .chat_model import check_teaching_text, configured_chat_model, generate_answer, teaching_input
+from .chat_model import check_teaching_text, configured_chat_model, generate_answer
 from .chat_store import (
     TURN_TIMEOUT, DuplicateTurn, accept_turn, append_delta, expire_turn, finish_turn, owned_conversation,
     stop_turn, turn_status,
 )
+from .learning_context import refresh_summary, teaching_input
 from .models import Conversation, Message
 from .turns import AssistantError
 
@@ -113,9 +115,10 @@ def register_chat(api, actor_provider):
         factory = current_app.extensions["session_factory"]
         deadline = monotonic() + TURN_TIMEOUT
         try:
-            conversation_id, message_id, pairs, settings = accept_turn(
+            conversation_id, message_id, context, settings = accept_turn(
                 factory, owner_id, conversation_id, turn_id, question,
                 lambda: configured_chat_model(current_app.config, current_app.testing),
+                current_app.config.get("ASSISTANT_CHAT_SUMMARY_ENABLED") is True,
             )
         except DuplicateTurn as error:
             recovery = {"conversation_id": error.conversation_id} if error.conversation_id else {}
@@ -124,6 +127,18 @@ def register_chat(api, actor_provider):
         def event(name, seq, **data):
             payload = {"conversation_id": conversation_id, "turn_id": turn_id, "message_id": message_id, "seq": seq, **data}
             return f"event: {name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        async def answer():
+            summary = await refresh_summary(factory, owner_id, conversation_id, message_id, context, settings, deadline)
+            if turn_status(factory, message_id) != "streaming":
+                return
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            inputs = teaching_input(summary, context.recent, question)
+            async with aclosing(generate_answer(settings, inputs, remaining)) as deltas:
+                async for delta in deltas:
+                    yield delta
 
         def stream():
             seq = 1
@@ -136,7 +151,7 @@ def register_chat(api, actor_provider):
                     if remaining <= 0:
                         raise TimeoutError
                     with asyncio.Runner() as runner:
-                        deltas = generate_answer(settings, teaching_input(pairs, question), remaining)
+                        deltas = answer()
                         pending = None
                         try:
                             while status == "streaming":

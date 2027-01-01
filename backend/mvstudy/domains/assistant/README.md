@@ -99,17 +99,22 @@ $env:PYTHONPATH = "backend"
 
 固定模型回归通过 G1 和真实 SDK Runner，覆盖矛盾批次零调用、重复选择只提交一次、模型捏造对象、源码/脚本零外发、普通教学问题、超时取消和逐请求身份。
 
-## G2/G3 私有聊天（35–36）
+## G2/G3 私有聊天（35–37）
 
 登录后访问 `/assistant?chat=new`。不填案例即可首发；受理后会话、问题和待回答占位一并入库。每段正文先保存再推送；停止和断开只结束本轮，刷新、重登可从历史找回已保存的部分。生成总时限为 60 秒，进程中断后读会话或续发时回收逾期占位。聊天流通过带 Bearer 的 POST 读取，不经 URL 传令牌；断流不会自动重发。原工具深链仍使用 G1。
 
-聊天外发独立于 G1，默认关闭。仅对批准外发的课程文本，由部署方显式设置 `ASSISTANT_CHAT_ENABLED=1`、`ASSISTANT_CHAT_API_ENDPOINT`（获准的 Chat Completions 基址）、`ASSISTANT_CHAT_API_KEY`、`ASSISTANT_CHAT_MODEL`。每轮至多请求一次，最多生成 1,200 token；只传当前课程问题和经检查的近期完整问答，不带账号或会话标识、附件、课程工具或追踪数据。现有 Compose 的 API 网络仍为 internal；实网准入属于 34/47，未获准时保持关闭。
+聊天外发独立于 G1，默认关闭。仅对批准外发的课程文本，由部署方显式设置 `ASSISTANT_CHAT_ENABLED=1`、`ASSISTANT_CHAT_API_ENDPOINT`（获准的 Chat Completions 基址）、`ASSISTANT_CHAT_API_KEY`、`ASSISTANT_CHAT_MODEL`。教学答案流式生成一次，输出最多 1,200 token。只有同一服务获准生成并使用历史摘要时，才另设 `ASSISTANT_CHAT_SUMMARY_ENABLED=1`；关闭后既不生成摘要，也不外发现有摘要。现有 Compose 的 API 网络仍为 internal；实网准入属于 34/47。
+
+- 教学输入保留当前问题、最近最多 6 个经检查的完整问答对，以及获准的会话摘要。超预算先舍弃较旧的完整对；当前问题不截断。未完成、停止或失败的问答不入上下文，原始消息仍可从 G2 阅读。
+- 超过 6 个已完成问答才可能产生一次独立、不流式的摘要请求，最多生成 400 token、准备限时 5 秒且计入本轮 60 秒上限。它只读取尚未汇总的较旧问答与原摘要。校验失败保留现有摘要和游标，照常回答；条件更新要求会话仍属本人、回合仍在生成、游标未前移。删除后摘要不可回写。
+- 摘要区分助教讲解、学生自述、待验证误解及明确纠正，不将实验成功或听过讲解记为掌握，不写学习评级或问答事件。决策输入边界独立，只可接收服务端角色和资源别名（如 `case_1`）及基础上下文，暂不发决策请求。
+- 上下文按 UTF-8 字节与消息开销保守估算，原摘要限 1,000、近期问答限 4,000；记录类别用量而不记录正文。源码、已知类型的凭据和敏感字段在外发前过滤，结构化业务标识和原始工具返回不作为上下文来源；固定模型和回环夹具不替代真实材料授权。
 
 使用专用 `TEST_DATABASE_URL` 与临时文件卷；以下从仓库根运行，不调用真实模型。迁移用例分别验证空库及含原有账号的 0013 升级库，并在两库执行 `alembic check`。
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path backend).Path
-python -m pytest -q tests/test_assistant_chat.py tests/test_assistant_tools.py backend/mvstudy/domains/assistant
+python -m pytest -q tests/test_assistant_chat.py tests/test_assistant_learning_context.py tests/test_assistant_tools.py backend/mvstudy/domains/assistant
 python -m alembic heads
 python tools/check_layout.py
 npm.cmd ci --prefix frontend
