@@ -4,17 +4,19 @@ import asyncio
 import json
 import logging
 import re
+from contextlib import aclosing
 from time import monotonic
 
 from flask import Response, current_app, jsonify, request
 from sqlalchemy import func, select
 
 from .case_evidence import collect_case_evidence, current_cases, selected_cases
-from .chat_model import check_teaching_text, configured_chat_model, generate_answer, teaching_input
+from .chat_model import check_teaching_text, configured_chat_model, generate_answer
 from .chat_store import (
     TURN_TIMEOUT, DuplicateTurn, accept_turn, append_delta, expire_turn, finish_turn, owned_conversation,
     stop_turn, turn_status,
 )
+from .learning_context import refresh_summary, teaching_input
 from .models import Conversation, Message
 from .turns import AssistantError
 
@@ -122,9 +124,10 @@ def register_chat(api, actor_provider):
         excerpts_enabled = current_app.config.get("ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED") is True
         deadline = monotonic() + TURN_TIMEOUT
         try:
-            conversation_id, message_id, pairs, settings = accept_turn(
+            conversation_id, message_id, context, settings = accept_turn(
                 factory, owner_id, conversation_id, turn_id, question,
                 lambda: configured_chat_model(current_app.config, current_app.testing),
+                current_app.config.get("ASSISTANT_CHAT_SUMMARY_ENABLED") is True,
                 cases=cases,
             )
         except DuplicateTurn as error:
@@ -140,21 +143,33 @@ def register_chat(api, actor_provider):
             citations = []
             notices = []
             failure = ("chat_failed", "回答未完成，可以继续提问。")
+
+            async def answer():
+                nonlocal citations, notices
+                summary = await refresh_summary(factory, owner_id, conversation_id, message_id, context, settings, deadline)
+                if turn_status(factory, message_id) != "streaming":
+                    return
+                inputs = teaching_input(summary, context.recent, question)
+                if cases and excerpts_enabled:
+                    excerpts, citations, notices = collect_case_evidence(factory, owner_id, cases, question)
+                    if excerpts:
+                        inputs.insert(-1, {"role": "user", "content": json.dumps(
+                            {"course_excerpts": excerpts}, ensure_ascii=False)})
+                    if turn_status(factory, message_id) != "streaming":
+                        return
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                async with aclosing(generate_answer(settings, inputs, remaining)) as deltas:
+                    async for delta in deltas:
+                        yield delta
+
             try:
                 yield event("turn.started", seq)
                 status = turn_status(factory, message_id)
                 if status == "streaming":
-                    inputs = teaching_input(pairs, question)
-                    if cases and excerpts_enabled:
-                        excerpts, citations, notices = collect_case_evidence(factory, owner_id, cases, question)
-                        if excerpts:
-                            inputs.insert(-1, {"role": "user", "content": json.dumps(
-                                {"course_excerpts": excerpts}, ensure_ascii=False)})
-                    remaining = deadline - monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError
                     with asyncio.Runner() as runner:
-                        deltas = generate_answer(settings, inputs, remaining)
+                        deltas = answer()
                         pending = None
                         try:
                             while status == "streaming":

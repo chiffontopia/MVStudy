@@ -1,6 +1,7 @@
 """Short owner-scoped transactions; never hold a database lock across a model call."""
 
 from datetime import timedelta
+from typing import NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import func, select, update
@@ -12,6 +13,13 @@ from .models import Conversation, Message
 from .turns import AssistantError
 
 TURN_TIMEOUT = 60
+
+
+class LearningWindow(NamedTuple):
+    summary: dict
+    through: int
+    recent: list
+    older: list
 
 
 class DuplicateTurn(AssistantError):
@@ -45,16 +53,38 @@ def _check_replay(session, owner_id, turn_id):
         raise DuplicateTurn(saved.conversation_id if saved.owner_id == owner_id else None)
 
 
-def _recent_pairs(session, conversation_id):
+def _completed_pairs(conversation_id):
     user = aliased(Message)
-    pairs = session.execute(select(user.content, Message.content).join(
-        user, (user.turn_id == Message.turn_id) & (user.role == "user"),
+    return select(Message.seq, user.content, Message.content).join(
+        user, (user.turn_id == Message.turn_id) & (user.role == "user")
+        & (user.conversation_id == Message.conversation_id) & (user.status == "completed"),
     ).where(Message.conversation_id == conversation_id, Message.role == "assistant", Message.status == "completed")
-      .order_by(Message.seq.desc()).limit(6)).all()
-    return pairs
 
 
-def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_model, *, cases=()):
+def _learning_context(session, row, summarize):
+    completed = _completed_pairs(row.conversation_id)
+    recent = session.execute(completed.order_by(Message.seq.desc()).limit(6)).all()
+    older = []
+    if summarize and len(recent) == 6:
+        older = session.execute(completed.where(
+            Message.seq > row.summary_through, Message.seq < recent[-1][0],
+        ).order_by(Message.seq).limit(6)).all()
+    return LearningWindow(row.summary if summarize else {}, row.summary_through, recent, older)
+
+
+def save_summary(factory, owner_id, conversation_id, message_id, expected, through, summary):
+    with factory.begin() as session:
+        return session.execute(update(Conversation).where(
+            Conversation.conversation_id == conversation_id, Conversation.owner_id == owner_id,
+            Conversation.summary_through == expected, Conversation.summary_through < through,
+            select(Message.message_id).where(
+                Message.message_id == message_id, Message.conversation_id == conversation_id,
+                Message.status == "streaming",
+            ).exists(),
+        ).values(summary=summary, summary_through=through)).rowcount == 1
+
+
+def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_model, summarize, *, cases=()):
     try:
         with factory.begin() as session:
             row = owned_conversation(session, owner_id, conversation_id, lock=True) if conversation_id else None
@@ -71,7 +101,7 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
                 last_seq = session.scalar(select(func.max(Message.seq)).where(
                     Message.conversation_id == conversation_id,
                 )) or 0
-                pairs = _recent_pairs(session, conversation_id)
+                context = _learning_context(session, row, summarize)
                 row.updated_at = func.now()
             else:
                 conversation_id = uuid4().hex
@@ -79,7 +109,7 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
                                    title=" ".join(question.split())[:120])
                 session.add(row)
                 session.flush()
-                last_seq, pairs = 0, []
+                last_seq, context = 0, LearningWindow({}, 0, [], [])
             message_id = uuid4().hex
             session.add_all([
                 Message(message_id=uuid4().hex, conversation_id=conversation_id, turn_id=turn_id,
@@ -88,7 +118,7 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
                 Message(message_id=message_id, conversation_id=conversation_id, turn_id=turn_id,
                         seq=last_seq + 2, role="assistant", content="", status="streaming"),
             ])
-        return conversation_id, message_id, pairs, settings
+        return conversation_id, message_id, context, settings
     except IntegrityError as error:
         # Concurrent first sends can both miss the replay until the unique key arbitrates.
         if getattr(getattr(error.orig, "diag", None), "constraint_name", None) != "uq_assistant_messages_turn_role":

@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import text
 
 from test_assistant_chat import CHAT, HISTORY, FixedModel, app, frames
+from test_assistant_learning_context import LearningModel, history, is_recap, recap
 from test_course_pack import install
 from test_experiment_runs import login, upload
 
@@ -154,3 +155,18 @@ def test_broken_lecture_is_distinct_from_a_relevant_citation(course_chat):
     result = send(client, student, [case, CANNY])
     assert [item["case_id"] for event, item in result if event == "citation"] == [CANNY["case_id"]]
     assert result[-1][1]["case_evidence"] == [{**case, "title": "坏讲义", "reason": "missing"}]
+
+
+def test_case_excerpts_and_learning_recap_reach_final_answer_but_not_summary(course_chat, app):
+    client, student, _, _ = course_chat
+    model = LearningModel()
+    app.config.update(ASSISTANT_CHAT_TEST_MODEL=model, ASSISTANT_CHAT_SUMMARY_ENABLED=True)
+    conversation = history(client, student, 8)
+    events = send(client, student, [EDGE, CANNY], conversation_id=conversation)
+    assert sum(event == "citation" for event, _ in events) == 2
+    assert len(model.summaries) == 2
+    assert "course_excerpts" not in json.dumps(model.summaries, ensure_ascii=False)
+    final = model.inputs[-1]
+    assert "不再认为所有弱边都会保留" in recap(next(item for item in final if is_recap(item)))["corrected_misconceptions"]
+    assert [item["text"] for item in json.loads(final[-2]["content"])["course_excerpts"]][0].startswith("默认 low=")
+    assert final[-1]["content"] == QUESTION
