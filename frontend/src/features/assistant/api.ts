@@ -66,10 +66,19 @@ export async function stopTurn(id: string, signal: AbortSignal): Promise<{ statu
   return (await request("/turns/" + encodeURIComponent(id) + "/stop", { signal, method: "POST" })).json();
 }
 
+export const toolLabels = { find_cases: "查找案例", read_course: "读取讲义", list_algorithms: "查询算法" };
+export const toolStatuses = {
+  running: "进行中", available: "完成", partial: "仅找到部分依据", no_evidence: "未找到依据",
+  material_missing: "课程材料缺失", not_deployed: "算法未部署",
+  scope_changed: "案例或权限已变更", service_unavailable: "服务不可用",
+};
+export type ToolProgress = { id: string; tool: keyof typeof toolLabels; status: keyof typeof toolStatuses };
+
 type TurnEvent =
   | { type: "started"; conversation: string; messageId: string }
   | { type: "delta"; text: string }
   | { type: "citation"; citation: Citation }
+  | { type: "tool"; progress: ToolProgress }
   | { type: "completed"; status: "completed" | "stopped"; notices: EvidenceNotice[] };
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
@@ -132,6 +141,15 @@ export async function streamTurn(
           onEvent({ type: "delta", text: payload.text });
         } else if (event === "citation" && isCitation(payload)) {
           onEvent({ type: "citation", citation: payload });
+        } else if (event === "tool.started" || event === "tool.completed" || event === "tool.failed") {
+          const id = payload.call_id;
+          const tool = payload.tool;
+          const status = event === "tool.started" ? "running" : event === "tool.completed" ? payload.status : payload.code;
+          if (typeof id === "string" && identifier.test(id) && typeof tool === "string" && typeof status === "string"
+              && Object.prototype.hasOwnProperty.call(toolLabels, tool)
+              && Object.prototype.hasOwnProperty.call(toolStatuses, status)) {
+            onEvent({ type: "tool", progress: { id, tool: tool as ToolProgress["tool"], status: status as ToolProgress["status"] } });
+          }
         } else if (event === "turn.failed") {
           throw new ChatError(payload.message || "回答未完成。", conversation);
         } else if (event === "turn.completed" && (payload.status === "completed" || payload.status === "stopped")) {

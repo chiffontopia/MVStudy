@@ -1,22 +1,14 @@
 """Map teaching questions to version-reviewed relationships, then let C1 supply evidence."""
 
-import asyncio
 import json
-import logging
 from collections import defaultdict
 from pathlib import Path
-from time import monotonic
-
-from agents import Agent, ModelSettings, RunConfig, Runner
 
 from mvstudy.domains.cases import CatalogError, read_case
 from mvstudy.domains.platform import load_current_actor
 
-from .chat_model import chat_model
-from .learning_context import decision_input
+from .events import limit_wait
 
-
-log = logging.getLogger(__name__)
 with Path(__file__).with_name("knowledge_map_v1.json").open(encoding="utf-8") as source:
     KNOWLEDGE_MAP = json.load(source)
 CONCEPTS = KNOWLEDGE_MAP["concepts"]
@@ -27,7 +19,7 @@ for case_id, (version, relations) in CASE_PROFILES.items():
         BY_CONCEPT[point][case_id] = relation
 
 DISCOVERY_RULES = (
-    "判断当前问题与词典概念的语义关联。只返回 JSON 对象，字段固定为 kind、primary、related。"
+    "判断当前问题与词典概念的语义关联。mapping 对象的字段固定为 kind、primary、related。"
     "kind 为 learn（原理）、use（应用）、compare（明确对照）、clarify（信息不足）、none（无匹配）。"
     "前三种的 primary 是最能解释现象的一个词典 ID，related 至多三个确有帮助的不同词典 ID。"
     "clarify 的 primary 是 null，related 至多三个待区分的词典 ID；不确定具体是哪种就先澄清。"
@@ -39,8 +31,9 @@ DISCOVERY_RULES = (
 )
 
 
-def discovery_scope(factory, owner_id):
+def discovery_scope(factory, owner_id, *, deadline):
     with factory() as session:
+        limit_wait(session, deadline)
         actor = load_current_actor(session, owner_id)
         if not actor or "case.read" not in actor["permissions"]:
             return None, {}
@@ -80,29 +73,6 @@ def validate_mapping(data, dictionary):
     elif not isinstance(primary, str) or primary not in dictionary or primary in related:
         raise ValueError("Unknown focus of case discovery")
     return kind, primary, related
-
-
-async def decide_discovery(settings, summary, recent, question, role, dictionary, deadline):
-    """The first decision slot; later read-only tools should share this request."""
-    if not dictionary:
-        return None
-    inputs = decision_input(summary, recent, question, role=role, aliases=[])
-    inputs.insert(1, {"role": "developer", "content": json.dumps(
-        {"course_dictionary": dictionary}, ensure_ascii=False, separators=(",", ":"),
-    )})
-    limit = min(12, deadline - monotonic())
-    if limit <= 0:
-        raise TimeoutError
-    try:
-        async with asyncio.timeout(limit), chat_model(settings, limit) as model:
-            agent = Agent(name="课程发现", model=model, instructions=DISCOVERY_RULES,
-                          model_settings=ModelSettings(max_tokens=250))
-            result = await Runner.run(agent, inputs, max_turns=1,
-                                      run_config=RunConfig(tracing_disabled=True))
-        return validate_mapping(json.loads(result.final_output), dictionary)
-    except Exception as error:
-        log.warning("课程发现未完成 (%s)", type(error).__name__)
-        return None
 
 
 def clarification(points):

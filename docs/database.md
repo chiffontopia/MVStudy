@@ -69,7 +69,7 @@
 
 ## 智能助教 P0 增量
 
-[6 号独立 Spec](task-06-p0-spec.md) · [G2～G5](interfaces.md#智能助教-p0-增量)。以下为待建表，只有 6 号读写。35 建会话与消息，42 增加动作关联；各票从当时唯一 head 追加迁移，不改已发布 revision。现有 `pending_tool_events` 只做事件补发。
+[6 号独立 Spec](task-06-p0-spec.md) · [G2～G5](interfaces.md#智能助教-p0-增量)。以下为待建表，只有 6 号读写。35 建会话与消息，42 增加动作关联；各票从当时唯一 head 追加迁移，不改已发布 revision。G3 实际只读工具完成时沿用 `pending_tool_events` 暂存最少的 `tool.finished` 元数据；E1 故障只补发原事件，不重做工具。
 
 | 表 | 字段 | 约束与读法 |
 |---|---|---|

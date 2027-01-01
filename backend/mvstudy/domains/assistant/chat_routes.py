@@ -10,15 +10,13 @@ from time import monotonic
 from flask import Response, current_app, jsonify, request
 from sqlalchemy import func, select
 
-from .case_discovery import (
-    clarification, decide_discovery, discovery_dictionary, discovery_scope, recommend_cases,
-)
-from .case_evidence import collect_case_evidence, current_cases, selected_cases
+from .case_evidence import current_cases, selected_cases
 from .chat_model import check_teaching_text, configured_chat_model, generate_answer
 from .chat_store import (
     TURN_TIMEOUT, DuplicateTurn, accept_turn, append_delta, expire_turn, finish_turn, owned_conversation,
     stop_turn, turn_status,
 )
+from .guided_tools import GuidedEvidence, guided_turn
 from .learning_context import refresh_summary, teaching_input
 from .models import Conversation, Message
 from .turns import AssistantError
@@ -126,6 +124,7 @@ def register_chat(api, actor_provider):
         factory = current_app.extensions["session_factory"]
         excerpts_enabled = current_app.config.get("ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED") is True
         discovery_enabled = current_app.config.get("ASSISTANT_CHAT_DISCOVERY_ENABLED") is True
+        algorithms_enabled = current_app.config.get("ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED") is True
         deadline = monotonic() + TURN_TIMEOUT
         try:
             conversation_id, message_id, context, settings = accept_turn(
@@ -144,47 +143,36 @@ def register_chat(api, actor_provider):
 
         def stream():
             seq = 1
-            citations = []
-            notices = []
-            knowledge_ids = []
+            evidence = GuidedEvidence()
             failure = ("chat_failed", "回答未完成，可以继续提问。")
 
             async def answer():
-                nonlocal citations, notices, knowledge_ids
                 summary = await refresh_summary(factory, owner_id, conversation_id, message_id, context, settings, deadline)
                 if turn_status(factory, message_id) != "streaming":
                     return
                 inputs = teaching_input(summary, context.recent, question)
-                selections, recommended = cases, None
-                if not cases and discovery_enabled and excerpts_enabled:
-                    role, scope = discovery_scope(factory, owner_id)
-                    mapped = await decide_discovery(settings, summary, context.recent, question, role,
-                                                     discovery_dictionary(scope), deadline)
-                    if turn_status(factory, message_id) != "streaming":
-                        return
-                    if mapped:
-                        kind, primary, related = mapped
-                        if kind == "clarify":
-                            yield clarification(related)
-                            return
-                        if primary:
-                            selections, recommended = recommend_cases(scope, kind, primary, related)
-                if selections and excerpts_enabled:
-                    excerpts, citations, notices = collect_case_evidence(factory, owner_id, selections, question,
-                                                                          recommended=recommended)
-                    if excerpts:
-                        inputs.insert(-1, {"role": "user", "content": json.dumps(
-                            {"course_excerpts": excerpts}, ensure_ascii=False)})
-                        if recommended is not None:
-                            knowledge_ids = [primary, *related]
-                    if turn_status(factory, message_id) != "streaming":
-                        return
+                if ((cases and (excerpts_enabled or algorithms_enabled))
+                        or (not cases and discovery_enabled and excerpts_enabled)):
+                    async with aclosing(guided_turn(
+                        factory, owner_id, settings, summary, context.recent, question, cases, deadline,
+                        lambda: turn_status(factory, message_id) == "streaming", evidence,
+                        discovery_enabled=discovery_enabled, excerpts_enabled=excerpts_enabled,
+                        algorithms_enabled=algorithms_enabled,
+                    )) as progress:
+                        async for name, payload in progress:
+                            yield name, payload
+                            if name == "message.delta":  # Local clarification; no final model call.
+                                return
+                if turn_status(factory, message_id) != "streaming":
+                    return
+                if facts := evidence.for_teaching():
+                    inputs.insert(-1, {"role": "user", "content": json.dumps(facts, ensure_ascii=False)})
                 remaining = deadline - monotonic()
                 if remaining <= 0:
                     raise TimeoutError
                 async with aclosing(generate_answer(settings, inputs, remaining)) as deltas:
                     async for delta in deltas:
-                        yield delta
+                        yield "message.delta", {"text": delta}
 
             try:
                 yield event("turn.started", seq)
@@ -207,21 +195,21 @@ def register_chat(api, actor_provider):
                                         yield ": keep-alive\n\n"
                                     continue
                                 try:
-                                    delta = pending.result()
+                                    name, payload = pending.result()
                                 except StopAsyncIteration:
                                     status = finish_turn(factory, message_id,
                                                          "completed" if monotonic() < deadline else "failed",
-                                                         knowledge_ids=knowledge_ids)
+                                                         knowledge_ids=evidence.knowledge_ids)
                                     break
                                 finally:
                                     pending = None
                                 if monotonic() >= deadline:
                                     raise TimeoutError
-                                if not append_delta(factory, message_id, delta):
+                                if name == "message.delta" and not append_delta(factory, message_id, payload["text"]):
                                     status = turn_status(factory, message_id)
                                     break
                                 seq += 1
-                                yield event("message.delta", seq, text=delta)
+                                yield event(name, seq, **payload)
                         finally:
                             runner.run(close_deltas(deltas, pending))
             except GeneratorExit:
@@ -239,11 +227,12 @@ def register_chat(api, actor_provider):
                 status = finish_turn(factory, message_id, "failed")
             if status in {"completed", "stopped"}:
                 if status == "completed":
-                    for citation in citations:
+                    for citation in evidence.citations:
                         seq += 1
                         yield event("citation", seq, **citation)
                 yield event("turn.completed", seq + 1, status=status,
-                            **({"case_evidence": notices} if status == "completed" and notices else {}))
+                            **({"case_evidence": evidence.notices} if status == "completed" and evidence.notices else {}),
+                            **({"evidence_limits": sorted(evidence.issues)} if status == "completed" and evidence.issues else {}))
             else:
                 code, message = failure if status else ("turn_unavailable", "会话已删除。")
                 yield event("turn.failed", seq + 1, code=code, message=message)

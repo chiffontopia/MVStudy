@@ -1,0 +1,354 @@
+"""G3 decision batches: the model proposes; the server resolves and runs read-only tools."""
+
+import asyncio
+import json
+import logging
+from dataclasses import dataclass, field
+from time import monotonic
+
+from agents import Agent, ModelSettings, RunConfig, Runner
+
+from mvstudy.domains.cases import CatalogError, read_case
+from mvstudy.domains.experiments import RunError, catalog
+from mvstudy.domains.platform import load_current_actor
+
+from .case_discovery import (
+    DISCOVERY_RULES, clarification, discovery_dictionary, discovery_scope, recommend_cases, validate_mapping,
+)
+from .case_evidence import COURSE_BUDGET_BYTES, collect_case_evidence
+from .chat_model import chat_model
+from .events import deliver_pending, failure_kind, limit_wait, stage_event
+from .learning_context import decision_input
+from .turns import AssistantError
+
+
+log = logging.getLogger(__name__)
+MAX_CALLS = 6
+RULES = (
+    "你是课程助教，只判断要查什么，不写答案。当前用户消息是问题，历史及补查状态只供参考。"
+    "返回 JSON 对象，键严格为 mapping、needs、calls。"
+    "needs 是回答该问题需要的工具名数组，只选本轮提供的工具；calls 是准备立即调用的数组，"
+    "每项只有 tool 和 target（一个案例别名或 recommended）。可以在同一批组合工具。"
+    "一般概念题不必查课，返回 mapping:null、needs:[]、calls:[]。"
+    "若有指定案例，优先用提供的 case_1 等别名，mapping 为 null。"
+    "无指定案例且有词典时，mapping 可为词典映射对象；其余时候为 null。"
+    "有具体知识点时，recommended 表示当前映射的推荐案例；只在首次有映射时可用。"
+    "若 mapping 表示需要澄清，needs 与 calls 必须为空。"
+    "尽量一次查全：read_course 读取讲义，list_algorithms 查绑定且已部署的算法。"
+    "首次按实际所需设置 needs，未列出的工具不得调用。只有新证据已取得而仍缺其余所需证据，"
+    "才有一次补查；补查时 mapping 必为 null，只用补查提供的别名、缺项及未尝试的组合。"
+    "不要重复同一工具和对象。禁止写操作、执行脚本、猜对象编号或泄露私有资料。"
+)
+
+
+@dataclass
+class GuidedEvidence:
+    excerpts: list = field(default_factory=list)
+    citations: list = field(default_factory=list)
+    notices: list = field(default_factory=list)
+    algorithms: list = field(default_factory=list)
+    knowledge_ids: list = field(default_factory=list)
+    issues: set = field(default_factory=set)
+
+    def for_teaching(self):
+        facts = {}
+        if self.excerpts:
+            facts["course_excerpts"] = self.excerpts
+        if self.algorithms:
+            facts["algorithm_facts"] = self.algorithms
+        if self.issues:
+            facts["evidence_limits"] = sorted(self.issues)
+        return facts
+
+
+class InvalidDecision(ValueError):
+    pass
+
+
+def _unique_object(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise InvalidDecision("Duplicate decision fields")
+    return result
+
+
+async def _decide(settings, summary, recent, question, role, aliases, offered, dictionary, outcomes, deadline):
+    inputs = decision_input(summary, recent, question, role=role, aliases=aliases)
+    metadata = {"available_tools": sorted(offered)}
+    if dictionary:
+        metadata["course_dictionary"] = dictionary
+    if outcomes:
+        metadata["previous_checks"] = outcomes
+    inputs.insert(1, {"role": "developer", "content": json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))})
+    limit = min(12, deadline - monotonic())
+    if limit <= 0:
+        raise TimeoutError
+    async with asyncio.timeout(limit), chat_model(settings, limit) as model:
+        agent = Agent(name="课程助教决策", model=model, instructions=RULES + (DISCOVERY_RULES if dictionary else ""),
+                      model_settings=ModelSettings(max_tokens=550, tool_choice="none"))
+        result = await Runner.run(agent, inputs, max_turns=1, run_config=RunConfig(tracing_disabled=True))
+    return json.loads(result.final_output, object_pairs_hook=_unique_object)
+
+
+def _aliases(cases):
+    return {f"case_{i}": case for i, case in enumerate(cases, 1)}
+
+
+def _batch(data, dictionary, scope, aliases, offered, seen, count):
+    """Resolve an entire proposal without calling any tool."""
+    if not isinstance(data, dict) or data.keys() != {"mapping", "needs", "calls"}:
+        raise ValueError("Invalid decision payload")
+    mapped = data["mapping"]
+    if mapped is not None:
+        if not dictionary:
+            raise ValueError("Mapping is not available")
+        kind, primary, related = validate_mapping(mapped, dictionary)
+    else:
+        kind, primary, related = "none", None, []
+    needs, calls = data["needs"], data["calls"]
+    if (not isinstance(needs, list) or any(not isinstance(name, str) or name not in offered for name in needs)
+            or len(set(needs)) != len(needs) or not isinstance(calls, list) or len(calls) > 2 * MAX_CALLS
+            or (kind == "clarify" and (needs or calls))):
+        raise ValueError("Invalid evidence request")
+
+    recommended = None
+    if primary:
+        cases, recommended = recommend_cases(scope, kind, primary, related)
+        aliases = _aliases(cases)
+    # The raw request must refer only to resources already advertised, or the
+    # group resolved from this same validated mapping; names cannot mint objects.
+    batch = []
+    planned = set(seen)
+    for entry in calls:
+        if not isinstance(entry, dict) or entry.keys() != {"tool", "target"} or entry["tool"] not in needs:
+            raise ValueError("Unknown tool or arguments")
+        tool, target = entry["tool"], entry["target"]
+        if not isinstance(target, str) or not (
+            (primary and target == "recommended") or (not primary and target in aliases)
+        ):
+            raise ValueError("Unrecognized resource alias")
+        choices = tuple((tool, alias) for alias in (tuple(aliases) if target == "recommended" else (target,))
+                        if (tool, alias) not in planned)
+        if not choices:
+            continue
+        planned.update(choices)
+        # A grouped C1 read shares one evidence budget. A1 is case/version-specific.
+        if tool == "read_course":
+            batch.append((tool, choices))
+        else:
+            batch.extend((tool, (key,)) for key in choices)
+    if needs and not aliases and not primary:
+        raise ValueError("No authorized object for requested evidence")
+    if count + len(batch) + bool(primary) > MAX_CALLS:
+        raise ValueError("Tool budget exceeded")
+    return (kind, primary, related), set(needs), batch, aliases, recommended
+
+
+def _read_actor(factory, owner_id):
+    with factory() as session:
+        actor = load_current_actor(session, owner_id)
+    return actor if actor and "case.read" in actor["permissions"] else None
+
+
+def _checked_cases(session, actor, selections, automatic):
+    for selection in selections:
+        case = read_case(session, actor, selection["case_id"], None if automatic else selection["version"])
+        if case["version"] != selection["version"]:
+            raise CatalogError("not_found", "案例版本已变更。", 404)
+
+
+def _operation(factory, owner_id, tool, selections, question, recommended, evidence, deadline):
+    tool_deadline = min(deadline, monotonic() + 4)
+    with factory() as session:
+        limit_wait(session, tool_deadline)
+        actor = load_current_actor(session, owner_id)
+        cases = [case for _, case in selections]
+        _checked_cases(session, actor, cases, recommended is not None)
+        try:
+            if tool == "find_cases":
+                result, data = ("available" if cases else "no_evidence"), ()
+            elif tool == "read_course":
+                remaining = COURSE_BUDGET_BYTES - sum(len(json.dumps(e, ensure_ascii=False).encode())
+                                                      for e in evidence.excerpts)
+                aliases = {case["case_id"]: alias for alias, case in selections}
+                data = collect_case_evidence(session, actor, cases, question, recommended=recommended,
+                                             remaining=remaining, offset=len(evidence.excerpts), aliases=aliases)
+                excerpts, _, notices = data
+                result = ("partial" if notices else "available") if excerpts else (
+                    "material_missing" if any(n["reason"] == "missing" for n in notices) else "no_evidence")
+            else:
+                (alias, selection), = selections
+                catalog_result = catalog(session, actor, **selection)
+                # A1 says registered and deployed, not that a worker is online.
+                names = [item["name"] for item in catalog_result["items"]]
+                result = ("available" if names else "not_deployed" if catalog_result.get("unavailable")
+                          else "no_evidence")
+                data = {"case": alias, "status": result, "names": names}
+            if monotonic() >= tool_deadline:
+                raise TimeoutError
+        except Exception:
+            session.rollback()
+            limit_wait(session, min(monotonic() + 1, deadline))
+            stage_event(session, tool, actor, {}, None)
+            session.commit()
+            raise
+        stage_event(session, tool, actor, {}, {})
+        session.commit()
+        return result, data
+
+
+def _publish(factory, deadline):
+    try:
+        with factory() as session:
+            deliver_pending(session, deadline)
+    except Exception as error:
+        log.warning("工具事件待补发 (%s)", failure_kind(error))
+
+
+async def guided_turn(factory, owner_id, settings, summary, recent, question, cases, deadline, active, evidence,
+                      *, discovery_enabled, excerpts_enabled, algorithms_enabled):
+    """Yield only verified progress or a local clarification; evidence is ready for teaching after exit."""
+    dictionary, scope = {}, {}
+    try:
+        if not cases and discovery_enabled and excerpts_enabled:
+            role, scope = discovery_scope(factory, owner_id, deadline=deadline)
+            dictionary = discovery_dictionary(scope)
+        else:
+            actor = _read_actor(factory, owner_id)
+            if not actor:
+                raise AssistantError("case_access_denied", "没有读取案例的权限。", 403)
+            role = actor["role_id"]
+    except AssistantError:
+        raise
+    except Exception as error:
+        log.warning("课程工具范围未确认 (%s)", failure_kind(error))
+        evidence.issues.add("tools_unavailable")
+        return
+    if not (dictionary or cases):
+        return
+    aliases = _aliases(cases)
+    offered = set()
+    if excerpts_enabled:
+        offered.add("read_course")
+    if algorithms_enabled:
+        offered.add("list_algorithms")
+    seen, outcomes = set(), []
+    count = 0
+    recommended = None
+    knowledge_ids = []
+    direct = bool(cases and not algorithms_enabled)
+    try:
+        for slot in range(1 if direct else 2):
+            if not active():
+                return
+            if direct:
+                kind, primary, related, chosen = "none", None, [], None
+                needs = {"read_course"}
+                batch = [("read_course", tuple(("read_course", alias) for alias in aliases))]
+            else:
+                try:
+                    data = await _decide(settings, summary, recent, question, role, list(aliases), offered,
+                                         dictionary, outcomes, deadline)
+                except (json.JSONDecodeError, InvalidDecision):
+                    evidence.issues.add("decision_rejected")
+                    return
+                except Exception as error:
+                    log.warning("课程工具决策未完成 (%s)", type(error).__name__)
+                    evidence.issues.add("decision_unavailable")
+                    return
+                try:
+                    (kind, primary, related), needs, batch, aliases, chosen = _batch(
+                        data, dictionary, scope, aliases, offered, seen, count,
+                    )
+                except (TypeError, ValueError):
+                    evidence.issues.add("decision_rejected")
+                    return
+            if kind == "clarify":
+                message = clarification(related)
+                yield "action.required", {"kind": "needs_input", "message": message}
+                yield "message.delta", {"text": message}
+                return
+            if primary:
+                recommended = chosen
+                knowledge_ids = [primary, *related]
+                batch.insert(0, ("find_cases", tuple(("find_cases", alias) for alias in aliases)))
+            if not batch:
+                if needs or slot:
+                    evidence.issues.add("evidence_incomplete")
+                break
+
+            # Recheck every object before the first operation, and again locally
+            # at execution; a selected stale/forbidden object rejects the batch.
+            try:
+                with factory() as session:
+                    limit_wait(session, deadline)
+                    actor = load_current_actor(session, owner_id)
+                    targets = {alias: aliases[alias] for _, keys in batch for _, alias in keys}
+                    _checked_cases(session, actor, targets.values(), recommended is not None)
+            except CatalogError as error:
+                if direct:
+                    if error.status in {401, 403}:
+                        raise AssistantError("case_access_denied", "没有读取案例的权限。", error.status) from None
+                    raise AssistantError("case_version_unavailable", "找不到选中的案例版本。", error.status) from None
+                evidence.issues.add("scope_changed")
+                return
+            except Exception as error:
+                log.warning("课程工具范围未确认 (%s)", failure_kind(error))
+                evidence.issues.add("tools_unavailable")
+                return
+
+            for tool, keys in batch:
+                if not active():
+                    return
+                count += 1
+                seen.update(keys)
+                payload = {"call_id": f"tool_{count}", "tool": tool}
+                yield "tool.started", payload
+                # No I/O is done for a call if the turn stopped while its start
+                # frame was in flight.
+                if not active():
+                    return
+                try:
+                    status, data = _operation(
+                        factory, owner_id, tool, [(alias, aliases[alias]) for _, alias in keys],
+                        question, recommended, evidence, deadline,
+                    )
+                    if tool == "read_course":
+                        excerpts, citations, notices = data
+                        evidence.excerpts.extend(excerpts)
+                        evidence.citations.extend(citations)
+                        evidence.notices.extend(notices)
+                        if status != "available":
+                            evidence.issues.add("course_unavailable" if any(n["reason"] == "missing" for n in notices)
+                                                else "course_incomplete")
+                        if excerpts and knowledge_ids:
+                            evidence.knowledge_ids = knowledge_ids
+                    elif tool == "list_algorithms":
+                        evidence.algorithms.append(data)
+                    elif status == "no_evidence":
+                        evidence.issues.add("course_incomplete")
+                except (AssistantError, CatalogError, RunError) as error:
+                    status = "scope_changed" if error.status in {401, 403, 404} else "service_unavailable"
+                except Exception as error:
+                    log.warning("课程工具未完成 (%s)", failure_kind(error))
+                    status = "service_unavailable"
+                if status in {"scope_changed", "service_unavailable"}:
+                    evidence.issues.add(status)
+                    yield "tool.failed", {**payload, "code": status}
+                else:
+                    yield "tool.completed", {**payload, "status": status}
+                outcomes.append({"tool": tool, "targets": [alias for _, alias in keys], "status": status})
+
+            # Decision two can fill only a real gap, not retry a failed or
+            # answered operation. No new course/algorithm fact means stop.
+            offered = {tool for tool in needs if any((tool, alias) not in seen for alias in aliases)}
+            if not offered or not (evidence.excerpts or any(f["names"] for f in evidence.algorithms)) or count >= MAX_CALLS:
+                if offered:
+                    evidence.issues.add("evidence_incomplete")
+                break
+            dictionary = {}
+        if any(tool == "read_course" for tool, _ in seen) and not evidence.excerpts:
+            evidence.issues.add("course_incomplete")
+    finally:
+        if count:
+            _publish(factory, deadline)

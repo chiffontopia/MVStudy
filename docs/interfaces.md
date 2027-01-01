@@ -124,11 +124,11 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 
 | 事件 | 业务负载 |
 |---|---|
-| tool.started / tool.completed / tool.failed | call_id、已校验的工具名；结束时附可显示状态或安全错误。只报告实际调用，不流出内部推理、原始工具参数或文件 |
+| tool.started / tool.completed / tool.failed | `call_id`、`tool`（`find_cases`、`read_course`、`list_algorithms`）。完成附 `status`（`available`、`partial`、`no_evidence`、`material_missing`、`not_deployed`）；失败附 `code`（`service_unavailable`、`scope_changed`）。只报告实际查证，不流出内部推理、原始工具参数或文件 |
 | citation / artifact.created | 本轮已核验的 case_id、version、material_id、locator，及案例 title、章节序号 section（Markdown 从 1 起，0 表示全文）；或带来源、单位的本地测量结果。自动推荐的 citation 另带 `recommendation`（primary / support）与 `recommendation_reason`；仅本轮展示 |
 | action.required | kind 为 needs_input 或 experiment_draft；给缺项或待应用的参数变更与 base_revision，不能代表已入队 |
 | message.delta | 追加正文 text。按回合路由，同一 seq 不重复追加 |
-| turn.completed / turn.failed | 前者 status 为 completed 或 stopped；完成时可附 `case_evidence: [{case_id,version,title,reason}]`（missing / no_material / no_match / budget）。后者给 code、message。先落终态再通知，追问或草稿也可正常结束本轮 |
+| turn.completed / turn.failed | 前者 status 为 completed 或 stopped；完成时可附 `case_evidence: [{case_id,version,title,reason}]`（missing / no_material / no_match / budget）。完成时可另附 `evidence_limits`（如 `decision_rejected`、`decision_unavailable`、`evidence_incomplete`）。后者给 code、message。先落终态再通知，追问或草稿也可正常结束本轮 |
 
 - **POST /assistant/turns/{turn_id}/stop**：仅本人，返回当前终态；已结束不改写。停止或断流中止本轮生成，保留已经收到并落库的部分，标 stopped；进程中断遗留 streaming 超过整轮截止时间后在读回或续发前转 failed。发送首帧前走通用 HTTP 错误；首帧后不可改 HTTP 状态，以失败事件和恢复状态表示。停止生成不取消实验。
 

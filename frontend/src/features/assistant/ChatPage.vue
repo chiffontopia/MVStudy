@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ApiError, caseSourceAnchor, listCases, readCase } from "../cases";
 import { currentActor } from "../platform";
-import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, type CaseReference, type CaseSelection, type Citation, type Conversation, type EvidenceNotice, type Transcript } from "./api";
+import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, toolLabels, toolStatuses, type ToolProgress, type CaseReference, type CaseSelection, type Citation, type Conversation, type EvidenceNotice, type Transcript } from "./api";
 import { renderReply } from "./replyMarkdown";
 
 const props = defineProps<{ chat: string }>();
@@ -35,6 +35,7 @@ const canReadCases = computed(() => currentActor.value?.permissions.includes("ca
 const liveCases = ref<Record<string, CaseReference[]>>({});
 const sources = ref<Record<string, Citation[]>>({});
 const caseNotices = ref<Record<string, EvidenceNotice[]>>({});
+const toolProgress = ref<Record<string, ToolProgress[]>>({});
 const activeMessage = computed(() => current.value?.messages.find(item => item.status === "streaming"));
 const owner = new AbortController();
 let view = new AbortController();
@@ -49,6 +50,19 @@ const versionLabel = (item: CaseReference) => item.title + " v" + item.version;
 const sourcePath = (item: CaseReference, hash?: string) => ({
   name: "case-detail", params: { caseId: item.case_id, version: item.version }, hash,
 });
+
+function progressLabels(turnId: string, streaming: boolean) {
+  const groups = new Map<string, { label: string; status: string; count: number }>();
+  for (const { tool, status } of toolProgress.value[turnId] ?? []) {
+    if (!streaming && status === "running") continue;
+    const key = tool + "/" + status;
+    const group = groups.get(key) ?? { label: toolLabels[tool], status: toolStatuses[status], count: 0 };
+    group.count++;
+    groups.set(key, group);
+  }
+  return [...groups.values()].map(({ label, status, count }) =>
+    label + " · " + (count > 1 ? count + " 项" : "") + status);
+}
 
 async function refreshCases() {
   caseListFailed.value = false;
@@ -149,6 +163,7 @@ watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([c
   liveCases.value = {};
   sources.value = {};
   caseNotices.value = {};
+  toolProgress.value = {};
   preselecting.value = false;
   edit.value = undefined;
   editing.value = false;
@@ -230,6 +245,7 @@ async function saveEdit() {
           liveCases.value = {};
           sources.value = {};
           caseNotices.value = {};
+          toolProgress.value = {};
           attempt = undefined;
         }
         await router.replace(link("new"));
@@ -281,6 +297,14 @@ async function send() {
         if (!item) return;
         const follow = nearTail();
         if (event.type === "delta") item.content += event.text;
+        else if (event.type === "tool") {
+          const updates = toolProgress.value[turnId] ??= [];
+          const existing = updates.findIndex(progress => progress.id === event.progress.id);
+          if (event.progress.status === "running") {
+            if (existing === -1) updates.push(event.progress);
+          } else if (existing !== -1 && updates[existing].tool === event.progress.tool
+                     && updates[existing].status === "running") updates[existing] = event.progress;
+        }
         else if (event.type === "citation") (sources.value[turnId] ??= []).push(event.citation);
         else {
           item.status = event.status;
@@ -377,6 +401,10 @@ async function send() {
         <p v-else-if="loading && !current" class="chat-quiet">正在加载…</p>
         <article v-for="item in current?.messages" :key="item.message_id" class="chat-message" :class="item.role">
           <h2>{{ item.role === "user" ? "你" : "助教" }}</h2>
+          <ul v-if="toolProgress[item.turn_id]?.length && item.role === 'assistant'" class="tool-progress"
+              aria-label="查证进度" aria-live="polite">
+            <li v-for="label in progressLabels(item.turn_id, item.status === 'streaming')" :key="label">{{ label }}</li>
+          </ul>
           <div v-if="item.role === 'assistant' && item.content" class="chat-reply" v-html="renderReply(item.content)" />
           <p v-else-if="item.content">{{ item.content }}</p>
           <div v-if="item.role === 'user' && liveCases[item.turn_id]?.length" class="message-cases" aria-label="本条消息引用的案例">
@@ -402,7 +430,7 @@ async function send() {
           <p v-for="entry in caseNotices[item.turn_id]" :key="entry.case_id" class="chat-quiet case-notice">
             {{ entry.title }}：{{ noticeText[entry.reason] }}
           </p>
-          <p v-if="item.status === 'streaming'" class="chat-quiet">正在生成…</p>
+          <p v-if="item.status === 'streaming' && !toolProgress[item.turn_id]?.some(tool => tool.status === 'running')" class="chat-quiet">正在生成…</p>
           <p v-else-if="item.status === 'failed'" class="chat-quiet">回答未完成，可以继续提问。</p>
           <p v-else-if="item.status === 'stopped'" class="chat-quiet">已停止生成。</p>
         </article>
@@ -470,6 +498,7 @@ async function send() {
 .chat-message.user { align-self: flex-end; background: var(--soft); border-radius: 14px 14px 4px 14px; padding: 10px 15px; }
 .chat-message h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
 .chat-message p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-progress { display: flex; flex-wrap: wrap; gap: 4px 12px; list-style: none; padding: 0; margin: 4px 0 10px; color: var(--muted); font-size: 13px; }
 .chat-reply { overflow-wrap: anywhere; }
 .chat-reply :deep(:is(p, ul, ol, pre, blockquote, table, .katex-display) + *) { margin-top: .65em; }
 .chat-reply :deep(ul), .chat-reply :deep(ol) { padding-left: 1.45em; margin-block: .5em; }

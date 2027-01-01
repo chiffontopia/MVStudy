@@ -63,81 +63,83 @@ def _passages(material):
     return ()
 
 
-def collect_case_evidence(factory, owner_id, cases, question, *, recommended=None):
+def collect_case_evidence(session, actor, cases, question, *, recommended=None,
+                          remaining=COURSE_BUDGET_BYTES, offset=0, aliases=None):
     terms = _words(question)
     if "阈值" in question:
         terms.update(("low", "high"))
     excerpts, citations, notices = [], [], []
-    remaining = COURSE_BUDGET_BYTES
-    with factory() as session:
-        actor = load_current_actor(session, owner_id)
-        for selection in cases:
-            recommendation = None
-            if recommended is not None:
-                try:
-                    case = read_case(session, actor, selection["case_id"], None)
-                except CatalogError:
-                    if not citations:
-                        break
-                    continue
-                if case["version"] != selection["version"]:
-                    if not citations:
-                        break
-                    continue
-                recommendation = recommended[selection["case_id"]]
-            else:
-                case = _read_case(session, actor, **selection)
-            matching = []
-            readable = missing = False
-            for item in case["materials"]:
-                # C1 allows staff to read more; the outbound permission does not.
-                if item["visibility"] != "course" or item["kind"] not in {"lecture", "exercise"}:
-                    continue
-                if recommendation and item["kind"] != recommendation[2][0]:
-                    continue
-                try:
-                    material = read_material(session, actor, **selection, material_id=item["material_id"])
-                except OSError:
-                    missing = True
-                    continue
-                if not material["available"]:
-                    missing = True
-                    continue
-                if material["media_type"].split(";", 1)[0] not in {"text/markdown", "text/plain"}:
-                    continue
-                readable = True
-                for index, locator, content in _passages(material):
-                    score = (2 if locator == recommendation[2][1] else 0) if recommendation else (
-                        len(terms & _words(f"{locator} {content}")))
-                    if score < 2 or not content.strip():
-                        continue
-                    try:
-                        check_teaching_text(content)
-                    except AssistantError:
-                        continue
-                    matching.append((score, index, locator, content, item["material_id"]))
-            metadata = {**selection, "title": case["title"]}
-            for _, index, locator, content, material_id in sorted(matching, key=lambda item: -item[0]):
-                excerpt = len(excerpts) + 1
-                data = {"excerpt": excerpt, "text": content}
-                size = len(json.dumps(data, ensure_ascii=False).encode())
-                if size <= remaining:
-                    remaining -= size
-                    excerpts.append(data)
-                    citations.append({**metadata, "material_id": material_id, "locator": locator,
-                                      "section": index})
-                    if recommendation:
-                        mode, reason, _ = recommendation
-                        citations[-1].update(
-                            recommendation="primary" if len(citations) == 1 else "support",
-                            recommendation_reason=("流程使用：" if mode == "用" else
-                                                   "对照：" if mode == "辨" else "") + reason,
-                        )
+    main = next(iter(recommended), None) if recommended else None
+    for selection in cases:
+        recommendation = None
+        is_main = selection["case_id"] == main
+        if recommended is not None:
+            try:
+                case = read_case(session, actor, selection["case_id"], None)
+            except CatalogError:
+                if not citations and not offset and is_main:
                     break
-            else:
-                reason = "budget" if matching else "missing" if missing else "no_match" if readable else "no_material"
-                notices.append({**metadata, "reason": reason})
-            if recommended is not None and not citations:
-                # Missing main evidence cannot promote an auxiliary or contrast.
+                continue
+            if case["version"] != selection["version"]:
+                if not citations and not offset and is_main:
+                    break
+                continue
+            recommendation = recommended[selection["case_id"]]
+        else:
+            case = _read_case(session, actor, **selection)
+        matching = []
+        readable = missing = False
+        for item in case["materials"]:
+            # C1 allows staff to read more; the outbound permission does not.
+            if item["visibility"] != "course" or item["kind"] not in {"lecture", "exercise"}:
+                continue
+            if recommendation and item["kind"] != recommendation[2][0]:
+                continue
+            try:
+                material = read_material(session, actor, **selection, material_id=item["material_id"])
+            except OSError:
+                missing = True
+                continue
+            if not material["available"]:
+                missing = True
+                continue
+            if material["media_type"].split(";", 1)[0] not in {"text/markdown", "text/plain"}:
+                continue
+            readable = True
+            for index, locator, content in _passages(material):
+                score = (2 if locator == recommendation[2][1] else 0) if recommendation else (
+                    len(terms & _words(f"{locator} {content}")))
+                if score < 2 or not content.strip():
+                    continue
+                try:
+                    check_teaching_text(content)
+                except AssistantError:
+                    continue
+                matching.append((score, index, locator, content, item["material_id"]))
+        metadata = {**selection, "title": case["title"]}
+        for _, index, locator, content, material_id in sorted(matching, key=lambda item: -item[0]):
+            excerpt = offset + len(excerpts) + 1
+            data = {"excerpt": excerpt, "text": content}
+            if aliases:
+                data["case"] = aliases[selection["case_id"]]
+            size = len(json.dumps(data, ensure_ascii=False).encode())
+            if size <= remaining:
+                remaining -= size
+                excerpts.append(data)
+                citations.append({**metadata, "material_id": material_id, "locator": locator,
+                                  "section": index})
+                if recommendation:
+                    mode, reason, _ = recommendation
+                    citations[-1].update(
+                        recommendation="primary" if is_main else "support",
+                        recommendation_reason=("流程使用：" if mode == "用" else
+                                               "对照：" if mode == "辨" else "") + reason,
+                    )
                 break
+        else:
+            reason = "budget" if matching else "missing" if missing else "no_match" if readable else "no_material"
+            notices.append({**metadata, "reason": reason})
+        if recommended is not None and not offset and not citations and is_main:
+            # Missing main evidence cannot promote an auxiliary or contrast.
+            break
     return excerpts, citations, notices
