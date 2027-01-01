@@ -1,4 +1,5 @@
 import { getToken } from "../platform";
+import type { ParamValue } from "../experiments";
 
 export type Conversation = {
   conversation_id: string;
@@ -23,6 +24,13 @@ export type Citation = CaseReference & {
   recommendation?: "primary" | "support"; recommendation_reason?: string;
 };
 export type EvidenceNotice = CaseReference & { reason: "missing" | "no_match" | "no_material" | "budget" };
+export type DraftSnapshot = CaseSelection & {
+  revision: number; algorithm_id: string | null; algorithm_version: string | null; params: Record<string, ParamValue>; focus?: string;
+};
+export type DraftProposal = { case: CaseSelection; base_revision: null }
+  | { base_revision: number; params: Record<string, ParamValue>; apply: boolean };
+export type ChatInput = { turn_id: string; message: string; conversation_id?: string; cases?: CaseSelection[]; draft?: CaseSelection | DraftSnapshot };
+export type ExperimentInput = { file_id: string; name: string; media_type: string };
 
 export type Transcript = Conversation & { messages: Message[] };
 
@@ -34,7 +42,7 @@ async function request(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   const token = getToken();
   if (token) headers.set("Authorization", "Bearer " + token);
-  if (init.body) headers.set("Content-Type", "application/json");
+  if (typeof init.body === "string") headers.set("Content-Type", "application/json");
   const res = await fetch("/api/assistant" + path, { ...init, headers });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
@@ -66,6 +74,14 @@ export async function stopTurn(id: string, signal: AbortSignal): Promise<{ statu
   return (await request("/turns/" + encodeURIComponent(id) + "/stop", { signal, method: "POST" })).json();
 }
 
+export async function prepareInput(source: File | (CaseSelection & { material_id: string }), signal: AbortSignal): Promise<ExperimentInput> {
+  const form = new FormData();
+  if (source instanceof File) form.append("file", source);
+  return (await request("/experiment-inputs", { method: "POST", signal,
+    body: source instanceof File ? form : JSON.stringify(source),
+  })).json();
+}
+
 export const toolLabels = { find_cases: "查找案例", read_course: "读取讲义", list_algorithms: "查询算法" };
 export const toolStatuses = {
   running: "进行中", available: "完成", partial: "仅找到部分依据", no_evidence: "未找到依据",
@@ -79,6 +95,7 @@ type TurnEvent =
   | { type: "delta"; text: string }
   | { type: "citation"; citation: Citation }
   | { type: "tool"; progress: ToolProgress }
+  | { type: "draft"; proposal: DraftProposal }
   | { type: "completed"; status: "completed" | "stopped"; notices: EvidenceNotice[] };
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
@@ -94,7 +111,7 @@ function isCitation(value: Citation) {
 }
 
 export async function streamTurn(
-  input: { turn_id: string; message: string; conversation_id?: string; cases?: CaseSelection[] },
+  input: ChatInput,
   signal: AbortSignal,
   onEvent: (event: TurnEvent) => void,
 ) {
@@ -141,6 +158,16 @@ export async function streamTurn(
           onEvent({ type: "delta", text: payload.text });
         } else if (event === "citation" && isCitation(payload)) {
           onEvent({ type: "citation", citation: payload });
+        } else if (event === "action.required" && payload.kind === "experiment_draft") {
+          const { base_revision, case: selection, params, apply } = payload;
+          if (base_revision === null && typeof selection?.case_id === "string" && identifier.test(selection.case_id)
+              && Number.isSafeInteger(selection.version) && selection.version > 0) {
+            onEvent({ type: "draft", proposal: { base_revision, case: selection } });
+          } else if (Number.isSafeInteger(base_revision) && base_revision > 0 && typeof apply === "boolean"
+              && params && typeof params === "object" && !Array.isArray(params) && Object.entries(params).every(([key, value]) =>
+                identifier.test(key) && (typeof value === "string" || typeof value === "boolean" || Number.isFinite(value)))) {
+            onEvent({ type: "draft", proposal: { base_revision, params, apply } });
+          }
         } else if (event === "tool.started" || event === "tool.completed" || event === "tool.failed") {
           const id = payload.call_id;
           const tool = payload.tool;

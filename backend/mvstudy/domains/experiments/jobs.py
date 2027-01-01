@@ -99,7 +99,8 @@ def validate_input(body: dict) -> tuple[dict, dict]:
     return spec, params
 
 
-def _check_image(data: bytes):
+def validate_input_image(data: bytes) -> str:
+    """Check the A2 image contract without enqueueing and return its verified media type."""
     from PIL import Image
 
     try:
@@ -108,10 +109,12 @@ def _check_image(data: bytes):
                 raise RunError("payload_too_large", f"图片边长不能超过 {MAX_SIDE} 像素。", 413)
             if getattr(image, "n_frames", 1) != 1:
                 raise RunError("invalid_params", "请选择单帧图片。")
+            media_type = "image/png" if image.format == "PNG" else "image/jpeg"
             image.verify()
         # verify 检查容器与校验和，重新打开后实际解码，拒绝截断的 JPEG 等损坏输入。
         with Image.open(BytesIO(data), formats=("PNG", "JPEG")) as image:
             image.load()
+        return media_type
     except Image.DecompressionBombError as exc:
         raise RunError("payload_too_large", "图片尺寸过大。", 413) from exc
     except (OSError, ValueError, SyntaxError) as exc:
@@ -141,7 +144,7 @@ def enqueue_run(session: Session, actor: dict, body: dict) -> dict:
     source = read_file(session, actor, body["input_file_id"])
     if source is None:
         raise RunError("not_found", "输入文件不存在。", 404)
-    _check_image(source[1])
+    validate_input_image(source[1])
     run_id = f"run_{uuid4().hex}"
     session.add(Run(
         run_id=run_id, owner_id=owner_id, class_id=class_id,

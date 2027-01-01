@@ -19,6 +19,7 @@ from .case_evidence import COURSE_BUDGET_BYTES, collect_case_evidence
 from .chat_model import chat_model
 from .events import deliver_pending, failure_kind, limit_wait, stage_event
 from .learning_context import decision_input
+from .experiment_draft import draft_decision
 from .turns import AssistantError
 
 
@@ -49,6 +50,7 @@ class GuidedEvidence:
     algorithms: list = field(default_factory=list)
     knowledge_ids: list = field(default_factory=list)
     issues: set = field(default_factory=set)
+    experiment: dict | None = None
 
     def for_teaching(self):
         facts = {}
@@ -72,19 +74,27 @@ def _unique_object(items):
     return result
 
 
-async def _decide(settings, summary, recent, question, role, aliases, offered, dictionary, outcomes, deadline):
+async def _decide(settings, summary, recent, question, role, aliases, offered, dictionary, outcomes, deadline, draft):
     inputs = decision_input(summary, recent, question, role=role, aliases=aliases)
     metadata = {"available_tools": sorted(offered)}
     if dictionary:
         metadata["course_dictionary"] = dictionary
     if outcomes:
         metadata["previous_checks"] = outcomes
+    if draft is not None:
+        metadata["experiment_draft"] = {key: value for key, value in draft.items() if key != "revision"}
     inputs.insert(1, {"role": "developer", "content": json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))})
     limit = min(12, deadline - monotonic())
     if limit <= 0:
         raise TimeoutError
     async with asyncio.timeout(limit), chat_model(settings, limit) as model:
-        agent = Agent(name="课程助教决策", model=model, instructions=RULES + (DISCOVERY_RULES if dictionary else ""),
+        experiment_rules = (" 如用户要准备一张新方案，可增加 experiment:{mode:'prepare',target:'case_1'}；"
+                            "同一轮映射时只能用 recommended。已有实验参数时，可增加 "
+                            "experiment:{mode:'suggest'|'apply',params:{参数:新值}}；只用所给字段，"
+                            "假设性问题用 suggest，只有明确编辑请求用 apply。没有实验方案就省略 experiment。"
+                            if draft is not None else "")
+        agent = Agent(name="课程助教决策", model=model,
+                      instructions=RULES + (DISCOVERY_RULES if dictionary else "") + experiment_rules,
                       model_settings=ModelSettings(max_tokens=550, tool_choice="none"))
         result = await Runner.run(agent, inputs, max_turns=1, run_config=RunConfig(tracing_disabled=True))
     return json.loads(result.final_output, object_pairs_hook=_unique_object)
@@ -96,7 +106,7 @@ def _aliases(cases):
 
 def _batch(data, dictionary, scope, aliases, offered, seen, count):
     """Resolve an entire proposal without calling any tool."""
-    if not isinstance(data, dict) or data.keys() != {"mapping", "needs", "calls"}:
+    if not isinstance(data, dict) or data.keys() - {"experiment"} != {"mapping", "needs", "calls"}:
         raise ValueError("Invalid decision payload")
     mapped = data["mapping"]
     if mapped is not None:
@@ -206,7 +216,7 @@ def _publish(factory, deadline):
 
 
 async def guided_turn(factory, owner_id, settings, summary, recent, question, cases, deadline, active, evidence,
-                      *, discovery_enabled, excerpts_enabled, algorithms_enabled):
+                      *, discovery_enabled, excerpts_enabled, algorithms_enabled, draft=None):
     """Yield only verified progress or a local clarification; evidence is ready for teaching after exit."""
     dictionary, scope = {}, {}
     try:
@@ -248,7 +258,7 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
             else:
                 try:
                     data = await _decide(settings, summary, recent, question, role, list(aliases), offered,
-                                         dictionary, outcomes, deadline)
+                                         dictionary, outcomes, deadline, (draft or {}) if algorithms_enabled and slot == 0 else None)
                 except (json.JSONDecodeError, InvalidDecision):
                     evidence.issues.add("decision_rejected")
                     return
@@ -260,6 +270,10 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                     (kind, primary, related), needs, batch, aliases, chosen = _batch(
                         data, dictionary, scope, aliases, offered, seen, count,
                     )
+                    if "experiment" in data:
+                        if not algorithms_enabled or slot or kind == "clarify":
+                            raise ValueError("Experiment proposal unavailable")
+                        proposed = draft_decision(data["experiment"], aliases, bool(primary), draft, question)
                 except (TypeError, ValueError):
                     evidence.issues.add("decision_rejected")
                     return
@@ -268,6 +282,8 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                 yield "action.required", {"kind": "needs_input", "message": message}
                 yield "message.delta", {"text": message}
                 return
+            if not direct and "experiment" in data:
+                evidence.experiment = proposed
             if primary:
                 recommended = chosen
                 knowledge_ids = [primary, *related]

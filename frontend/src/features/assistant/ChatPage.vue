@@ -3,7 +3,10 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ApiError, caseSourceAnchor, listCases, readCase } from "../cases";
 import { currentActor } from "../platform";
-import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, toolLabels, toolStatuses, type ToolProgress, type CaseReference, type CaseSelection, type Citation, type Conversation, type EvidenceNotice, type Transcript } from "./api";
+import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, toolLabels, toolStatuses, type ToolProgress, type CaseReference, type CaseSelection, type Citation, type ChatInput, type Conversation, type EvidenceNotice, type Transcript } from "./api";
+import ExperimentDraftCard from "./ExperimentDraftCard.vue";
+import ExperimentDraftPanel from "./ExperimentDraftPanel.vue";
+import { useExperimentDraft } from "./experimentDraft";
 import { renderReply } from "./replyMarkdown";
 
 const props = defineProps<{ chat: string }>();
@@ -32,6 +35,9 @@ const caseOptions = ref<CaseReference[]>([]);
 const caseListFailed = ref(false);
 const preselecting = ref(false);
 const canReadCases = computed(() => currentActor.value?.permissions.includes("case.read"));
+const canRun = computed(() => !!currentActor.value?.permissions.includes("run.create") && !!canReadCases.value);
+const experiments = useExperimentDraft();
+const { drafts: experimentCards, active: activeExperiment, panel: experimentPanel, panelKey: experimentPanelKey } = experiments;
 const liveCases = ref<Record<string, CaseReference[]>>({});
 const sources = ref<Record<string, Citation[]>>({});
 const caseNotices = ref<Record<string, EvidenceNotice[]>>({});
@@ -40,13 +46,14 @@ const activeMessage = computed(() => current.value?.messages.find(item => item.s
 const owner = new AbortController();
 let view = new AbortController();
 let historyVersion = 0;
-let attempt: { turn_id: string; message: string; cases?: CaseSelection[] } | undefined;
-onBeforeUnmount(() => { owner.abort(); view.abort(); });
+let attempt: ChatInput | undefined;
+onBeforeUnmount(() => { owner.abort(); view.abort(); experiments.reset(); });
 
 const link = (chat: string) => ({ path: "/assistant", query: { chat } });
 const failure = (error: unknown) => error instanceof ChatError ? error.message : "无法连接服务，请重试。";
 const noticeText = { missing: "课程材料缺失", no_match: "未找到相关摘录", no_material: "没有可用的课程材料", budget: "摘录超出本轮用量" };
 const versionLabel = (item: CaseReference) => item.title + " v" + item.version;
+const sameCase = (left: CaseSelection, right: CaseSelection) => left.case_id === right.case_id && left.version === right.version;
 const sourcePath = (item: CaseReference, hash?: string) => ({
   name: "case-detail", params: { caseId: item.case_id, version: item.version }, hash,
 });
@@ -92,6 +99,7 @@ function addCase(event: Event) {
   const select = event.target as HTMLSelectElement;
   const item = caseOptions.value.find(item => item.case_id === select.value);
   if (item && picks.value.length < 3 && !picks.value.some(pick => pick.case_id === item.case_id)) {
+    if (activeExperiment.value && !sameCase(activeExperiment.value.selection, item)) experiments.clearContext();
     picks.value.push(item);
     attempt = undefined;
   }
@@ -110,6 +118,24 @@ async function setHistory(open: boolean) {
   historyOpen.value = open;
   await nextTick();
   (open ? historyBack : historyToggle).value?.focus();
+}
+
+async function closeExperiment() {
+  const id = experimentPanelKey.value;
+  experimentPanelKey.value = "";
+  await nextTick();
+  document.getElementById("edit-draft-" + id)?.focus();
+}
+
+function referredExperiment(message: string): CaseReference | undefined {
+  if (!/^(?:(?:请(?:你)?|帮我|麻烦)\s*)?(?:准备|做|跑|运行|启动)\s*(?:一下)?(?:这个|该|上面(?:的)?|刚才(?:的)?)实验[。！!\s]*$/.test(message)) return;
+  const latest = current.value?.messages.slice().reverse().find(item => item.role === "assistant");
+  if (!latest || latest.status !== "completed") return;
+  const currentDraft = experimentCards.value[latest.message_id];
+  if (currentDraft && currentDraft === activeExperiment.value) return { ...currentDraft.selection, title: currentDraft.title };
+  const recommendations = sources.value[latest.turn_id] ?? [];
+  const primary = recommendations.find(source => source.recommendation === "primary");
+  if (primary && recommendations.every(source => sameCase(source, primary))) return primary;
 }
 
 async function refreshHistory() {
@@ -164,6 +190,7 @@ watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([c
   sources.value = {};
   caseNotices.value = {};
   toolProgress.value = {};
+  experiments.reset();
   preselecting.value = false;
   edit.value = undefined;
   editing.value = false;
@@ -246,6 +273,7 @@ async function saveEdit() {
           sources.value = {};
           caseNotices.value = {};
           toolProgress.value = {};
+          experiments.reset();
           attempt = undefined;
         }
         await router.replace(link("new"));
@@ -260,16 +288,27 @@ async function saveEdit() {
   }
 }
 
-async function send() {
-  const message = draft.value.trim();
+async function send(prepare?: CaseReference) {
+  const message = prepare ? "准备实验" : draft.value.trim();
   if (!message || sending.value || activeMessage.value || loading.value || preselecting.value || edit.value || (props.chat !== "new" && !current.value)) return;
   const { signal } = view;
   let id: string | undefined;
   notice.value = "";
   sending.value = true;
-  const selected = picks.value.slice();
-  if (attempt?.message !== message) attempt = { turn_id: crypto.randomUUID(), message,
-    ...(selected.length ? { cases: selected.map(({ case_id, version }) => ({ case_id, version })) } : {}) };
+  const selected = prepare ? [prepare] : picks.value.slice();
+  const inferred = !selected.length ? referredExperiment(message) : undefined;
+  const startsNew = /(?:准备|启动|再做|另开).{0,24}实验|(?:做|跑|运行|启动).{0,8}(?:canny|坎尼)/i.test(message);
+  if (prepare || inferred || startsNew || activeExperiment.value && selected.some(item => !sameCase(item, activeExperiment.value!.selection))) {
+    experiments.clearContext();
+  }
+  const origin = activeExperiment.value;
+  const selection = selected.map(({ case_id, version }) => ({ case_id, version }));
+  const draftContext = prepare ? selection[0] : inferred ? { case_id: inferred.case_id, version: inferred.version }
+    : origin && experiments.snapshot(origin);
+  if (attempt?.message !== message || JSON.stringify(attempt.draft) !== JSON.stringify(draftContext)) {
+    attempt = { turn_id: crypto.randomUUID(), message, ...(selected.length ? { cases: selection } : {}),
+      ...(draftContext ? { draft: draftContext } : {}) };
+  }
   const turnId = attempt.turn_id;
   let replyId: string | undefined;
   let entering: ReturnType<typeof router.replace> | undefined;
@@ -306,6 +345,10 @@ async function send() {
                      && updates[existing].status === "running") updates[existing] = event.progress;
         }
         else if (event.type === "citation") (sources.value[turnId] ??= []).push(event.citation);
+        else if (event.type === "draft") {
+          experiments.receive(event.proposal, item.message_id, origin, (prepare ?? inferred)?.title);
+          if ("case" in event.proposal) historyOpen.value = false;
+        }
         else {
           item.status = event.status;
           if (event.notices.length) caseNotices.value[turnId] = event.notices;
@@ -339,13 +382,13 @@ async function send() {
   }
   if (!owner.signal.aborted && props.chat === id) {
     await refreshHistory();
-    if (!owner.signal.aborted && props.chat === id) textarea.value?.focus();
+    if (!owner.signal.aborted && props.chat === id && !experimentPanel.value) textarea.value?.focus();
   }
 }
 </script>
 
 <template>
-  <main class="mv-page chat-shell" :class="{ 'history-open': historyOpen }">
+  <main class="mv-page chat-shell" :class="{ 'history-open': historyOpen, 'experiment-open': experimentPanel }">
     <aside id="chat-history" class="chat-history" aria-label="会话历史" @keydown.esc="setHistory(false)">
       <header class="history-header">
         <h2>会话历史</h2>
@@ -399,7 +442,8 @@ async function send() {
           <h2>向助教提问</h2>
         </div>
         <p v-else-if="loading && !current" class="chat-quiet">正在加载…</p>
-        <article v-for="item in current?.messages" :key="item.message_id" class="chat-message" :class="item.role">
+        <article v-for="item in current?.messages" :key="item.message_id" class="chat-message" :class="item.role"
+                 v-show="item.role === 'user' || item.status !== 'completed' || item.content || experimentCards[item.message_id]">
           <h2>{{ item.role === "user" ? "你" : "助教" }}</h2>
           <ul v-if="toolProgress[item.turn_id]?.length && item.role === 'assistant'" class="tool-progress"
               aria-label="查证进度" aria-live="polite">
@@ -419,14 +463,22 @@ async function send() {
                   class="chat-quiet">有案例无法读取</span>
           </div>
           <nav v-if="item.role === 'assistant' && sources[item.turn_id]?.length" class="chat-citations" aria-label="课程依据">
-            <RouterLink v-for="source in sources[item.turn_id]" :key="source.material_id" class="citation"
+            <div v-for="source in sources[item.turn_id]" :key="source.material_id" class="citation-entry">
+              <RouterLink class="citation"
                         :to="sourcePath(source, '#' + caseSourceAnchor(source.material_id, source.section))"
                         target="_blank" rel="noopener">
               <span><span v-if="source.recommendation" class="recommendation">{{ source.recommendation === "primary" ? "主案例" : "辅助案例" }} · </span>{{ source.locator }}</span>
               <small :title="versionLabel(source)"><span class="case-title">{{ source.title }}</span><span class="case-version">v{{ source.version }}</span></small>
               <span v-if="source.recommendation" class="recommendation-reason">{{ source.recommendation_reason }}</span>
-            </RouterLink>
+              </RouterLink>
+              <button v-if="source.recommendation === 'primary' && canReadCases" class="mv-btn" type="button"
+                      :disabled="sending || !!activeMessage" @click="send(source)">准备实验</button>
+            </div>
           </nav>
+          <ExperimentDraftCard v-if="experimentCards[item.message_id]" :draft="experimentCards[item.message_id]"
+            :expanded="experimentPanelKey === item.message_id" :can-run="canRun"
+            @edit="experiments.open(item.message_id)"
+            @apply="experiments.change(experimentCards[item.message_id], experimentCards[item.message_id].suggestion!.params)" />
           <p v-for="entry in caseNotices[item.turn_id]" :key="entry.case_id" class="chat-quiet case-notice">
             {{ entry.title }}：{{ noticeText[entry.reason] }}
           </p>
@@ -435,7 +487,7 @@ async function send() {
           <p v-else-if="item.status === 'stopped'" class="chat-quiet">已停止生成。</p>
         </article>
       </div>
-      <form class="chat-compose" @submit.prevent="send">
+      <form class="chat-compose" @submit.prevent="send()">
         <p v-if="notice" role="alert" class="chat-alert">
           {{ notice }}
           <button v-if="chat !== 'new' && !current" type="button" class="mv-btn"
@@ -455,6 +507,12 @@ async function send() {
                   @click="removeCase(item.case_id)">
             <span class="case-title" :title="item.title">{{ item.title }}</span><span class="case-version">v{{ item.version }}</span><span aria-hidden="true">×</span>
           </button>
+          <button v-if="picks.length === 1" type="button" class="mv-btn" :disabled="sending || !!activeMessage"
+                  @click="send(picks[0])">准备实验</button>
+          <button v-if="activeExperiment" type="button" class="case-label remove-case" aria-label="清除当前实验上下文"
+                  @click="experiments.clearContext()">
+            <span class="case-title">实验 · {{ activeExperiment.title }}</span><span aria-hidden="true">×</span>
+          </button>
         </div>
         <div class="chat-input-row">
           <textarea ref="textarea" v-model="draft" aria-label="问题" placeholder="输入机器视觉课程问题"
@@ -468,11 +526,16 @@ async function send() {
         </div>
       </form>
     </section>
+    <ExperimentDraftPanel v-if="experimentPanel" :key="experimentPanel.messageId" :draft="experimentPanel" :can-run="canRun"
+      @close="closeExperiment" @choose="experiments.choose(experimentPanel, $event)"
+      @change="experiments.change(experimentPanel, $event)" @image="experiments.setImage(experimentPanel, $event)"
+      @retry="experiments.load(experimentPanel)" />
   </main>
 </template>
 
 <style scoped>
 .chat-shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 16px; height: max(360px, calc(100dvh - 69px)); padding-block: 22px; }
+.chat-shell.experiment-open { max-width: 1380px; grid-template-columns: minmax(160px, 214px) minmax(0, 1fr) minmax(258px, 314px); }
 .chat-history, .chat-main { background: white; border: 1px solid var(--edge); border-radius: 14px; min-width: 0; }
 .chat-history { padding: 18px 14px; }
 .history-header, .chat-header { display: flex; align-items: center; gap: 12px; }
@@ -520,6 +583,9 @@ async function send() {
 .case-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; text-align: start; }
 .case-version { flex: none; white-space: nowrap; }
 .chat-citations { display: grid; gap: 5px; }
+.citation-entry { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.citation-entry .citation { flex: 1 1 190px; min-width: 0; }
+.citation-entry .mv-btn, .case-compose .mv-btn { min-height: 32px; padding: 4px 9px; }
 .citation { display: grid; gap: 2px; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 10px; color: var(--accent); text-decoration: none; }
 .citation small, .case-notice { color: var(--muted); font-size: 12px; }
 .recommendation { font-weight: 600; }
@@ -531,6 +597,10 @@ async function send() {
 .chat-input-row textarea { flex: 1; resize: vertical; max-height: 30dvh; }
 .chat-input-row .mv-btn { flex: none; }
 .narrow { display: none; }
+@media (max-width: 900px) {
+  .chat-shell.experiment-open { grid-template-columns: minmax(0, 1fr); }
+  .chat-shell.experiment-open .chat-history, .chat-shell.experiment-open .chat-main { display: none; }
+}
 @media (max-width: 680px) {
   .chat-shell { grid-template-columns: minmax(0, 1fr); height: max(340px, calc(100dvh - 94px)); padding-block: 12px; }
   .chat-message { max-width: 100%; }

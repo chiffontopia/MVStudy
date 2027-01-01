@@ -10,6 +10,9 @@ from time import monotonic
 from flask import Response, current_app, jsonify, request
 from sqlalchemy import func, select
 
+from mvstudy.domains.cases import CatalogError
+from mvstudy.domains.experiments import RunError
+
 from .case_evidence import current_cases, selected_cases
 from .chat_model import check_teaching_text, configured_chat_model, generate_answer
 from .chat_store import (
@@ -17,6 +20,7 @@ from .chat_store import (
     stop_turn, turn_status,
 )
 from .guided_tools import GuidedEvidence, guided_turn
+from .experiment_draft import case_of, draft_input, draft_scope, register_experiment_inputs
 from .learning_context import refresh_summary, teaching_input
 from .models import Conversation, Message
 from .turns import AssistantError
@@ -43,8 +47,8 @@ def valid_text(value, limit):
 
 def chat_input():
     body = request.get_json(silent=True)
-    if not isinstance(body, dict) or body.keys() - {"conversation_id", "turn_id", "message", "cases"}:
-        raise AssistantError("invalid_params", "只可发送问题、案例和会话编号；源码及差异请使用代码评审。")
+    if not isinstance(body, dict) or body.keys() - {"conversation_id", "turn_id", "message", "cases", "draft"}:
+        raise AssistantError("invalid_params", "只可发送问题、案例、实验方案和会话编号；源码及差异请使用代码评审。")
     turn_id, message = body.get("turn_id"), body.get("message")
     conversation_id = body.get("conversation_id")
     if not isinstance(turn_id, str) or not IDENTIFIER.fullmatch(turn_id):
@@ -57,10 +61,11 @@ def chat_input():
         raise AssistantError("invalid_params", "请输入 1～4000 字的课程问题。")
     message = message.strip()
     check_teaching_text(message)
-    return conversation_id, turn_id, message, selected_cases(body.get("cases", []), IDENTIFIER)
+    return conversation_id, turn_id, message, selected_cases(body.get("cases", []), IDENTIFIER), draft_input(body.get("draft"))
 
 
 def register_chat(api, actor_provider):
+    register_experiment_inputs(api, actor_provider)
     def owner():
         actor = actor_provider()
         if actor is None:
@@ -69,7 +74,7 @@ def register_chat(api, actor_provider):
 
     @api.after_request
     def private_response(response):
-        if request.endpoint in {"assistant.conversations", "assistant.conversation", "assistant.chat", "assistant.stop"}:
+        if request.endpoint in {"assistant.conversations", "assistant.conversation", "assistant.chat", "assistant.stop", "assistant.experiment_input"}:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -120,16 +125,27 @@ def register_chat(api, actor_provider):
     @api.post("/assistant/chat")
     def chat():
         owner_id = owner()
-        conversation_id, turn_id, question, cases = chat_input()
+        conversation_id, turn_id, question, cases, draft = chat_input()
         factory = current_app.extensions["session_factory"]
         excerpts_enabled = current_app.config.get("ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED") is True
         discovery_enabled = current_app.config.get("ASSISTANT_CHAT_DISCOVERY_ENABLED") is True
         algorithms_enabled = current_app.config.get("ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED") is True
         deadline = monotonic() + TURN_TIMEOUT
+        scope = None
+        teaching_cases = cases
+        direct_draft = draft is not None and "revision" not in draft
+        if draft is not None and (direct_draft or algorithms_enabled):
+            if direct_draft and cases and cases != [case_of(draft)]:
+                raise AssistantError("invalid_params", "请选择一个实验案例。")
+            teaching_cases = cases or [case_of(draft)]
+            try:
+                scope = draft_scope(factory, owner_id, draft, deadline)
+            except (CatalogError, RunError) as error:
+                raise AssistantError(error.code, str(error), error.status) from error
         try:
             conversation_id, message_id, context, settings = accept_turn(
                 factory, owner_id, conversation_id, turn_id, question,
-                lambda: configured_chat_model(current_app.config, current_app.testing),
+                lambda: None if direct_draft else configured_chat_model(current_app.config, current_app.testing),
                 current_app.config.get("ASSISTANT_CHAT_SUMMARY_ENABLED") is True,
                 cases=cases,
             )
@@ -147,17 +163,20 @@ def register_chat(api, actor_provider):
             failure = ("chat_failed", "回答未完成，可以继续提问。")
 
             async def answer():
+                if direct_draft:
+                    evidence.experiment = scope
+                    return
                 summary = await refresh_summary(factory, owner_id, conversation_id, message_id, context, settings, deadline)
                 if turn_status(factory, message_id) != "streaming":
                     return
                 inputs = teaching_input(summary, context.recent, question)
-                if ((cases and (excerpts_enabled or algorithms_enabled))
-                        or (not cases and discovery_enabled and excerpts_enabled)):
+                if ((teaching_cases and (excerpts_enabled or algorithms_enabled))
+                        or (not teaching_cases and discovery_enabled and excerpts_enabled)):
                     async with aclosing(guided_turn(
-                        factory, owner_id, settings, summary, context.recent, question, cases, deadline,
+                        factory, owner_id, settings, summary, context.recent, question, teaching_cases, deadline,
                         lambda: turn_status(factory, message_id) == "streaming", evidence,
                         discovery_enabled=discovery_enabled, excerpts_enabled=excerpts_enabled,
-                        algorithms_enabled=algorithms_enabled,
+                        algorithms_enabled=algorithms_enabled, draft=scope,
                     )) as progress:
                         async for name, payload in progress:
                             yield name, payload
@@ -165,7 +184,13 @@ def register_chat(api, actor_provider):
                                 return
                 if turn_status(factory, message_id) != "streaming":
                     return
-                if facts := evidence.for_teaching():
+                facts = evidence.for_teaching()
+                if scope and "params" in scope:
+                    facts["experiment_parameters"] = scope["params"]
+                    proposed = evidence.experiment or {}
+                    if "params" in proposed:
+                        facts["experiment_suggestion"] = proposed["params"]
+                if facts:
                     inputs.insert(-1, {"role": "user", "content": json.dumps(facts, ensure_ascii=False)})
                 remaining = deadline - monotonic()
                 if remaining <= 0:
@@ -227,6 +252,9 @@ def register_chat(api, actor_provider):
                 status = finish_turn(factory, message_id, "failed")
             if status in {"completed", "stopped"}:
                 if status == "completed":
+                    if evidence.experiment:
+                        seq += 1
+                        yield event("action.required", seq, kind="experiment_draft", **evidence.experiment)
                     for citation in evidence.citations:
                         seq += 1
                         yield event("citation", seq, **citation)

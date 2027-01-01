@@ -19,6 +19,16 @@ class DiscoveryUpstream(BaseHTTPRequestHandler):
         self.server.calls.append(body)
         if not body.get("stream"):
             proposal = self.server.plans.pop(0) if self.server.plans else self.server.mapping
+            if self.server.experiment:
+                question = body["messages"][-1]["content"]
+                if "准备" in question:
+                    proposal = {"mapping": None, "needs": [], "calls": [],
+                                "experiment": {"mode": "prepare", "target": "case_1"}}
+                elif "会怎样" in question or "改为" in question:
+                    mode = "suggest" if "会怎样" in question else "apply"
+                    value = 160 if mode == "suggest" else 80
+                    proposal = {"mapping": None, "needs": [], "calls": [],
+                                "experiment": {"mode": mode, "params": {"high": value}}}
             if "kind" in proposal:
                 read = proposal["kind"] in {"learn", "use", "compare"}
                 proposal = {"mapping": proposal, "needs": ["read_course"] if read else [],
@@ -38,6 +48,14 @@ class DiscoveryUpstream(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         reply = "弱边能连到强边才会保留。"
+        if self.server.experiment:
+            question = body["messages"][-1]["content"]
+            if "会怎样" in question:
+                reply = "提高高阈值会让更少的像素成为强边，弱边也可能失去可连接的强边。可以用 160 作比较。"
+            elif "改为" in question:
+                reply = "高阈值改为 80，低阈值保持 50。"
+            elif "准备" in question:
+                reply = "用同一张图分别比较两组阈值，观察哪些弱边能保留。"
         if self.server.compare:
             evidence = [json.loads(item["content"]) for item in body["messages"]
                         if item["content"].startswith('{"course_excerpts":')]
@@ -53,9 +71,10 @@ class DiscoveryUpstream(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def upstream(port=0, *, compare=False):
+def upstream(port=0, *, compare=False, experiment=False):
     server = ThreadingHTTPServer(("127.0.0.1", port), DiscoveryUpstream)
     server.compare = compare
+    server.experiment = experiment
     server.calls = []
     server.plans = []
     server.mapping = {"kind": "learn", "primary": "hysteresis_thresholding", "related": []}
@@ -70,5 +89,5 @@ def upstream(port=0, *, compare=False):
 
 
 if __name__ == "__main__":
-    with upstream(int(sys.argv[1]), compare=sys.argv[2:] == ["compare"]) as server:
+    with upstream(int(sys.argv[1]), compare="compare" in sys.argv[2:], experiment="experiment" in sys.argv[2:]) as server:
         server.serve_forever()

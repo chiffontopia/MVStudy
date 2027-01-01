@@ -71,6 +71,8 @@
 
 [6 号独立 Spec](task-06-p0-spec.md) · [G2～G5](interfaces.md#智能助教-p0-增量)。以下为待建表，只有 6 号读写。35 建会话与消息，42 增加动作关联；各票从当时唯一 head 追加迁移，不改已发布 revision。G3 实际只读工具完成时沿用 `pending_tool_events` 暂存最少的 `tool.finished` 元数据；E1 故障只补发原事件，不重做工具。
 
+41 号的未确认草稿、编辑修订和建议只留在当前页面；会话保存每张卡对应的助手消息，不把临时参数、文件号或确认数据写入正文。草稿接收的图片由 F1 作为本人不可变文件独立存储，替换只改变面板选中的文件号。42 号另持久化已准备的动作与运行关联。
+
 | 表 | 字段 | 约束与读法 |
 |---|---|---|
 | assistant_conversations | conversation_id PK；owner_id →users；title text；summary 对象={}；summary_through bigint=0；created_at、updated_at 时间=now | 按 owner_id、updated_at、conversation_id 查最近会话。摘要只覆盖至本会话已完成的消息序号，0 表示尚未汇总；不设置会话级案例 |

@@ -119,20 +119,24 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 
 ### G3 对话与停止
 
-- **POST /assistant/chat**：必填随机唯一 `turn_id`、非空 `message`；续聊带 `conversation_id`。可选 `cases`（本轮用户选择的 case_id、version 对数组）、`targets`（同 G5）、`draft`（本轮面板修订号、A1 选择与参数，不含文件内容）。不收 actor、角色、历史、摘要、工具结果、任意指令字段或源码；材料和运行由服务端重取。首发仅在校验通过后建会话。重发同一回合不启动第二次生成；本人重复键返回 409 并给可恢复的会话编号；不同属主不透露编号。已有活动回合另发返回 409。
+- **POST /assistant/chat**：必填随机唯一 `turn_id`、非空 `message`；续聊带 `conversation_id`。可选 `cases`（本轮用户选择的 case_id、version 对数组）、`targets`（同 G5）。`draft` 有两种输入：明确点击准备为 `{case_id,version}`，按 C1 检查后直接建立助手消息；对话传当前面板为 `{case_id,version,revision,algorithm_id,algorithm_version,params,focus?}`，未选算法时两个算法字段均为 null。`focus` 是最后编辑或建议的参数名，帮助解释“改为 80”指哪个字段。两种输入均不带图片、文件号或文件名；自然语言提案依赖聊天算法事实开关，模型只接收授权的案例别名与 A1 核验的参数，不接收实际对象编号或自由文本参数值。不收 actor、角色、历史、摘要、工具结果、任意指令字段或源码；材料和运行由服务端重取。首发仅在校验通过后建会话。重发同一回合不启动第二次生成；本人重复键返回 409 并给可恢复的会话编号；不同属主不透露编号。已有活动回合另发返回 409。
 - **响应**：200 `text/event-stream`，浏览器用带 Bearer 的 POST 流读取。每条事件含 conversation_id、turn_id、助手 message_id 和流内递增 seq（不是数据库消息序号）。`turn.started` → 零或多条过程事件 → 唯一终态。连接中断以 G2 持久状态为准，不自动重放 POST。
 
 | 事件 | 业务负载 |
 |---|---|
 | tool.started / tool.completed / tool.failed | `call_id`、`tool`（`find_cases`、`read_course`、`list_algorithms`）。完成附 `status`（`available`、`partial`、`no_evidence`、`material_missing`、`not_deployed`）；失败附 `code`（`service_unavailable`、`scope_changed`）。只报告实际查证，不流出内部推理、原始工具参数或文件 |
 | citation / artifact.created | 本轮已核验的 case_id、version、material_id、locator，及案例 title、章节序号 section（Markdown 从 1 起，0 表示全文）；或带来源、单位的本地测量结果。自动推荐的 citation 另带 `recommendation`（primary / support）与 `recommendation_reason`；仅本轮展示 |
-| action.required | kind 为 needs_input 或 experiment_draft；给缺项或待应用的参数变更与 base_revision，不能代表已入队 |
+| action.required | `needs_input` 给缺项；`experiment_draft` 在助手消息成功完成后、终态帧前产生。新卡 `{case:{case_id,version},base_revision:null}` 绑定本事件的 message_id；已有卡 `{base_revision,params,apply}` 给当轮参数建议，`apply:true` 仅用于语句明确指定值且参数无歧义。只有原卡当前 revision 仍等于 base_revision 才接收；假设提问只显示建议。两者都不入队 |
 | message.delta | 追加正文 text。按回合路由，同一 seq 不重复追加 |
 | turn.completed / turn.failed | 前者 status 为 completed 或 stopped；完成时可附 `case_evidence: [{case_id,version,title,reason}]`（missing / no_material / no_match / budget）。完成时可另附 `evidence_limits`（如 `decision_rejected`、`decision_unavailable`、`evidence_incomplete`）。后者给 code、message。先落终态再通知，追问或草稿也可正常结束本轮 |
 
 - **POST /assistant/turns/{turn_id}/stop**：仅本人，返回当前终态；已结束不改写。停止或断流中止本轮生成，保留已经收到并落库的部分，标 stopped；进程中断遗留 streaming 超过整轮截止时间后在读回或续发前转 failed。发送首帧前走通用 HTTP 错误；首帧后不可改 HTTP 状态，以失败事件和恢复状态表示。停止生成不取消实验。
 
 ### G4 准备、确认与找回一次实验
+
+**实验图片（41）**：`POST /assistant/experiment-inputs` 仅对具备 `case.read` 与 `run.create` 的本人开放。接受单文件 multipart `file`，或 `{case_id,version,material_id}` 指定 C1 可读样图；校验 PNG/JPEG 单帧、4096 像素边长和 F1 大小上限后，由 F1 为当前用户新建输入，返回 201 `{file_id,name,media_type}`。`{input_file_id}` 只校验本人既有 F1 输入并返回 200，不重复上传。缺权限 403、不可见输入或样图 404、无法解析 400、尺寸或体积超限 413。仅修改参数无须访问此入口；替换失败保留卡片上已选输入。此入口不创建运行或动作。
+
+41 号卡片的 `message_id` 对应已完成的助手消息；42 号从该卡的当前版本取 A2 实参准备确认，不从会话正文或默认值回填参数。
 
 | 方法与路径 | 输入 → 成功响应 | 边界 |
 |---|---|---|
