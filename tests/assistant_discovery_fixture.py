@@ -19,6 +19,14 @@ class DiscoveryUpstream(BaseHTTPRequestHandler):
         self.server.calls.append(body)
         if not body.get("stream"):
             proposal = self.server.plans.pop(0) if self.server.plans else self.server.mapping
+            if self.server.measurements:
+                question = body["messages"][-1]["content"]
+                if "右半区" in question or "分析这次实验" in question:
+                    measurement = {"tool": "measure_run", "target": "run_1"}
+                    if "右半区" in question:
+                        measurement["region"] = "right_half"
+                    proposal = {"mapping": None, "needs": ["read_course", "measure_run"],
+                                "calls": [{"tool": "read_course", "target": "case_1"}, measurement]}
             if self.server.experiment:
                 question = body["messages"][-1]["content"]
                 if "准备" in question:
@@ -48,6 +56,13 @@ class DiscoveryUpstream(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         reply = "弱边能连到强边才会保留。"
+        if self.server.measurements:
+            for message in body["messages"]:
+                content = message["content"]
+                if content.startswith("{") and '"run_measurements"' in content:
+                    measured = json.loads(content)["run_measurements"][0]["metrics"]
+                    if "edge_pixels" in measured:
+                        reply = f"所查区域有 {measured['edge_pixels']['value']} 个白边缘像素。弱边能连到强边才会保留。"
         if self.server.experiment:
             question = body["messages"][-1]["content"]
             if "会怎样" in question:
@@ -71,10 +86,11 @@ class DiscoveryUpstream(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def upstream(port=0, *, compare=False, experiment=False):
+def upstream(port=0, *, compare=False, experiment=False, measurements=False):
     server = ThreadingHTTPServer(("127.0.0.1", port), DiscoveryUpstream)
     server.compare = compare
     server.experiment = experiment
+    server.measurements = measurements
     server.calls = []
     server.plans = []
     server.mapping = {"kind": "learn", "primary": "hysteresis_thresholding", "related": []}
@@ -89,5 +105,6 @@ def upstream(port=0, *, compare=False, experiment=False):
 
 
 if __name__ == "__main__":
-    with upstream(int(sys.argv[1]), compare="compare" in sys.argv[2:], experiment="experiment" in sys.argv[2:]) as server:
+    with upstream(int(sys.argv[1]), compare="compare" in sys.argv[2:],
+                  experiment="experiment" in sys.argv[2:], measurements="measurements" in sys.argv[2:]) as server:
         server.serve_forever()

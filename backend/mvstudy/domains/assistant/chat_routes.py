@@ -22,6 +22,7 @@ from .chat_store import (
 from .guided_tools import GuidedEvidence, guided_turn
 from .experiment_draft import case_of, draft_input, draft_scope, register_experiment_inputs
 from .learning_context import refresh_summary, teaching_input
+from .measurements import register_measurements, run_evidence_scope, target_input
 from .models import Conversation, Message
 from .run_actions import linked_runs, register_run_actions
 from .turns import AssistantError
@@ -48,7 +49,7 @@ def valid_text(value, limit):
 
 def chat_input():
     body = request.get_json(silent=True)
-    if not isinstance(body, dict) or body.keys() - {"conversation_id", "turn_id", "message", "cases", "draft"}:
+    if not isinstance(body, dict) or body.keys() - {"conversation_id", "turn_id", "message", "cases", "draft", "targets"}:
         raise AssistantError("invalid_params", "只可发送问题、案例、实验方案和会话编号；源码及差异请使用代码评审。")
     turn_id, message = body.get("turn_id"), body.get("message")
     conversation_id = body.get("conversation_id")
@@ -62,12 +63,17 @@ def chat_input():
         raise AssistantError("invalid_params", "请输入 1～4000 字的课程问题。")
     message = message.strip()
     check_teaching_text(message)
-    return conversation_id, turn_id, message, selected_cases(body.get("cases", []), IDENTIFIER), draft_input(body.get("draft"))
+    targets = body.get("targets", [])
+    if not isinstance(targets, list) or len(targets) > 1 or targets and not conversation_id:
+        raise AssistantError("invalid_target", "请指定当前会话中的一项运行。")
+    return (conversation_id, turn_id, message, selected_cases(body.get("cases", []), IDENTIFIER),
+            draft_input(body.get("draft")), target_input(targets[0]) if targets else None)
 
 
 def register_chat(api, actor_provider):
     register_experiment_inputs(api, actor_provider)
     register_run_actions(api, actor_provider)
+    register_measurements(api, actor_provider)
     def owner():
         actor = actor_provider()
         if actor is None:
@@ -76,7 +82,7 @@ def register_chat(api, actor_provider):
 
     @api.after_request
     def private_response(response):
-        if (request.endpoint in {"assistant.conversations", "assistant.conversation", "assistant.chat", "assistant.stop", "assistant.experiment_input"}
+        if (request.endpoint in {"assistant.conversations", "assistant.conversation", "assistant.chat", "assistant.stop", "assistant.experiment_input", "assistant.measurements"}
                 or (request.endpoint or "").startswith("assistant.actions_")):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -131,11 +137,13 @@ def register_chat(api, actor_provider):
     @api.post("/assistant/chat")
     def chat():
         owner_id = owner()
-        conversation_id, turn_id, question, cases, draft = chat_input()
+        conversation_id, turn_id, question, cases, draft, target = chat_input()
         factory = current_app.extensions["session_factory"]
         excerpts_enabled = current_app.config.get("ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED") is True
         discovery_enabled = current_app.config.get("ASSISTANT_CHAT_DISCOVERY_ENABLED") is True
         algorithms_enabled = current_app.config.get("ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED") is True
+        measurements_enabled = (current_app.config.get("ASSISTANT_CHAT_MEASUREMENTS_ENABLED") is True
+                                and "case.read" in actor_provider()["permissions"])
         deadline = monotonic() + TURN_TIMEOUT
         scope = None
         teaching_cases = cases
@@ -148,12 +156,16 @@ def register_chat(api, actor_provider):
                 scope = draft_scope(factory, owner_id, draft, deadline)
             except (CatalogError, RunError) as error:
                 raise AssistantError(error.code, str(error), error.status) from error
+        run_scope, run_case = run_evidence_scope(factory, owner_id, current_app.config["JWT_SECRET"], conversation_id,
+                                                 target, measurements_enabled and not direct_draft, deadline)
+        if not teaching_cases and run_case:
+            teaching_cases = [run_case]
         try:
             conversation_id, message_id, context, settings = accept_turn(
                 factory, owner_id, conversation_id, turn_id, question,
                 lambda: None if direct_draft else configured_chat_model(current_app.config, current_app.testing),
                 current_app.config.get("ASSISTANT_CHAT_SUMMARY_ENABLED") is True,
-                cases=cases,
+                cases=cases, allow_measurements=measurements_enabled,
             )
         except DuplicateTurn as error:
             recovery = {"conversation_id": error.conversation_id} if error.conversation_id else {}
@@ -176,13 +188,13 @@ def register_chat(api, actor_provider):
                 if turn_status(factory, message_id) != "streaming":
                     return
                 inputs = teaching_input(summary, context.recent, question)
-                if ((teaching_cases and (excerpts_enabled or algorithms_enabled))
+                if (run_scope or (teaching_cases and (excerpts_enabled or algorithms_enabled))
                         or (not teaching_cases and discovery_enabled and excerpts_enabled)):
                     async with aclosing(guided_turn(
                         factory, owner_id, settings, summary, context.recent, question, teaching_cases, deadline,
                         lambda: turn_status(factory, message_id) == "streaming", evidence,
                         discovery_enabled=discovery_enabled, excerpts_enabled=excerpts_enabled,
-                        algorithms_enabled=algorithms_enabled, draft=scope,
+                        algorithms_enabled=algorithms_enabled, draft=scope, run_scope=run_scope,
                     )) as progress:
                         async for name, payload in progress:
                             yield name, payload

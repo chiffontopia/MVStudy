@@ -151,3 +151,7 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 **POST /assistant/measurements**：conversation_id、targets（1 或 2 个不同的 {run_id,receipt?}）、可选 region（原图坐标 x、y、width、height 整数；左上原点、右下开区间）、可选 operations（仅像素、直方图、区域、差异白名单）。仅限该会话关联且本人可读的运行；服务端从 A3 和 read_output 选真实产物，不接收图片路径、客户端计数或程序。G3 的分析工具复用同一用例。
 
 200 返回逐项运行来源、尺寸、区域、指标名、值、单位及比例分母；双结果另给可比范围、差值或受限原因。分母为 0 返回 null。无权 403/404，非法区域或操作 400，未成功 409，读取故障 503；任一项不可用不返回伪对比，单项卡片仍可独立查看。缺回执只做可证明的输出测量；伪造或错配回执拒绝。回执有效时仍按 F1 重新授权原图。
+
+单项返回 `{items: [{run_id, source, size, region, metrics, histograms, input_basis?}]}`。来源给出运行真实使用的案例、算法版本及产物编号；坐标由原始 PNG 尺寸决定，`histograms.input/output` 按灰度 0～255 排列，空档计零。指标字典的每项为 `{value, unit, denominator?}`；`ratio` 为 0～1 的比值，显示时可转百分数。操作名为 `pixels`、`histogram`、`region`、`difference`；省略则取案例可证项。真回执过期与缺回执同样降级为仅输出；F1 原图不可读时标记 `input_unavailable`，不推定实参。A3 HTTP 原契约不变。
+
+G3 的 `measure_run` 只解析同一会话的运行别名；一项可唯一选取，多项须先明确选择。默认关闭的 `ASSISTANT_CHAT_MEASUREMENTS_ENABLED` 单独控制指标外发，只传测量口径和数值。卡片自动统计走 G5 本地路由，不调用模型。G3 通过 `artifact.created`（`kind: "run_measurement"`、`measurement` 为单项结果）即时显示实测，模型解释与数据凭据分开。

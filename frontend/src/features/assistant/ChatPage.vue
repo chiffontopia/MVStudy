@@ -3,10 +3,11 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ApiError, caseSourceAnchor, listCases, readCase } from "../cases";
 import { currentActor } from "../platform";
-import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, toolLabels, toolStatuses, type ToolProgress, type CaseReference, type CaseSelection, type Citation, type ChatInput, type Conversation, type EvidenceNotice, type Message, type RunSelection, type Transcript } from "./api";
+import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, toolLabels, toolStatuses, type ToolProgress, type CaseReference, type CaseSelection, type Citation, type ChatInput, type Conversation, type EvidenceNotice, type Measurement, type Message, type RunSelection, type Transcript } from "./api";
 import ExperimentDraftCard from "./ExperimentDraftCard.vue";
 import ExperimentDraftPanel from "./ExperimentDraftPanel.vue";
 import ExperimentRunCard from "./ExperimentRunCard.vue";
+import RunMeasurement from "./RunMeasurement.vue";
 import RunConfirmation from "./RunConfirmation.vue";
 import { confirmationCandidate, useExperimentDraft, type Draft } from "./experimentDraft";
 import { useRunActions } from "./runActions";
@@ -48,6 +49,7 @@ const liveCases = ref<Record<string, CaseReference[]>>({});
 const sources = ref<Record<string, Citation[]>>({});
 const caseNotices = ref<Record<string, EvidenceNotice[]>>({});
 const toolProgress = ref<Record<string, ToolProgress[]>>({});
+const measurements = ref<Record<string, Measurement>>({});
 const activeMessage = computed(() => current.value?.messages.find(item => item.status === "streaming"));
 const owner = new AbortController();
 let view = new AbortController();
@@ -226,6 +228,7 @@ watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([c
   sources.value = {};
   caseNotices.value = {};
   toolProgress.value = {};
+  measurements.value = {};
   confirmation.value = undefined;
   experiments.reset();
   preselecting.value = false;
@@ -239,7 +242,7 @@ watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([c
 void refreshHistory();
 watch(canReadCases, allowed => {
   if (allowed) void refreshCases();
-  else runActions.forget();
+  else { runActions.forget(); measurements.value = {}; }
 }, { immediate: true });
 
 // A reopened stream may not have detected the previous browser disconnect yet.
@@ -313,6 +316,7 @@ async function saveEdit() {
           sources.value = {};
           caseNotices.value = {};
           toolProgress.value = {};
+          measurements.value = {};
           experiments.reset();
           attempt = undefined;
         }
@@ -328,14 +332,14 @@ async function saveEdit() {
   }
 }
 
-async function send(prepare?: CaseReference, copy?: Draft) {
-  const message = prepare ? "准备实验" : draft.value.trim();
+async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
+  const message = prepare ? "准备实验" : runId ? "请分析这次实验结果。" : draft.value.trim();
   if (!message || sending.value || activeMessage.value || loading.value || preselecting.value || edit.value || (props.chat !== "new" && !current.value)) return;
   const { signal } = view;
   let id: string | undefined;
   notice.value = "";
   sending.value = true;
-  const selected = prepare ? [prepare] : picks.value.slice();
+  const selected = prepare ? [prepare] : runId ? [] : picks.value.slice();
   const inferred = !selected.length ? referredExperiment(message) : undefined;
   const startsNew = /(?:准备|启动|再做|另开).{0,24}实验|(?:做|跑|运行|启动).{0,8}(?:canny|坎尼)/i.test(message);
   if (prepare || inferred || startsNew || activeExperiment.value && selected.some(item => !sameCase(item, activeExperiment.value!.selection))) {
@@ -344,10 +348,15 @@ async function send(prepare?: CaseReference, copy?: Draft) {
   const origin = activeExperiment.value;
   const selection = selected.map(({ case_id, version }) => ({ case_id, version }));
   const draftContext = prepare ? selection[0] : inferred ? { case_id: inferred.case_id, version: inferred.version }
-    : origin && experiments.snapshot(origin);
-  if (attempt?.message !== message || JSON.stringify(attempt.draft) !== JSON.stringify(draftContext)) {
+    : !runId && origin ? experiments.snapshot(origin) : undefined;
+  const conversation = current.value;
+  const linked = !prepare && !selected.length && !inferred && conversation && (runId ? [runId] : conversation.messages
+    .map(item => runLink(item)?.run_id).filter((id): id is string => !!id));
+  const targets = linked && linked.length === 1 ? [runActions.target(conversation!.conversation_id, linked[0])] : undefined;
+  if (attempt?.message !== message || JSON.stringify(attempt.draft) !== JSON.stringify(draftContext)
+      || JSON.stringify(attempt.targets) !== JSON.stringify(targets)) {
     attempt = { turn_id: crypto.randomUUID(), message, ...(selected.length ? { cases: selection } : {}),
-      ...(draftContext ? { draft: draftContext } : {}) };
+      ...(draftContext ? { draft: draftContext } : {}), ...(targets ? { targets } : {}) };
   }
   const turnId = attempt.turn_id;
   let replyId: string | undefined;
@@ -365,9 +374,9 @@ async function send(prepare?: CaseReference, copy?: Draft) {
           { message_id: turnId, turn_id: turnId, role: "user", content: message, status: "completed" },
           { message_id: replyId, turn_id: turnId, role: "assistant", content: "", status: "streaming" },
         );
-        draft.value = "";
+        if (!runId) draft.value = "";
         if (selected.length) liveCases.value[turnId] = selected;
-        picks.value = [];
+        if (!runId) picks.value = [];
         if (props.chat === "new") entering = router.replace(link(id)).catch(() => undefined);
         void scrollToTail(signal);
         void refreshHistory();
@@ -385,6 +394,7 @@ async function send(prepare?: CaseReference, copy?: Draft) {
                      && updates[existing].status === "running") updates[existing] = event.progress;
         }
         else if (event.type === "citation") (sources.value[turnId] ??= []).push(event.citation);
+        else if (event.type === "measurement" && canReadCases.value) measurements.value[turnId] = event.measurement;
         else if (event.type === "draft") {
           const previous = origin && current.value?.messages.find(message => message.message_id === origin.messageId);
           if (copy && "case" in event.proposal) experiments.fork(item.message_id, copy);
@@ -395,7 +405,7 @@ async function send(prepare?: CaseReference, copy?: Draft) {
           } else experiments.receive(event.proposal, item.message_id, origin, (prepare ?? inferred)?.title);
           if ("case" in event.proposal) historyOpen.value = false;
         }
-        else {
+        else if (event.type === "completed") {
           item.status = event.status;
           if (event.notices.length) caseNotices.value[turnId] = event.notices;
         }
@@ -413,8 +423,7 @@ async function send(prepare?: CaseReference, copy?: Draft) {
     sending.value = false;
     return;
   }
-  draft.value = "";
-  picks.value = [];
+  if (!runId) { draft.value = ""; picks.value = []; }
   attempt = undefined;
   if (props.chat === "new") {
     const message = notice.value;
@@ -489,7 +498,7 @@ async function send(prepare?: CaseReference, copy?: Draft) {
         </div>
         <p v-else-if="loading && !current" class="chat-quiet">正在加载…</p>
         <article v-for="item in current?.messages" :key="item.message_id" class="chat-message" :class="item.role"
-                 v-show="item.role === 'user' || item.status !== 'completed' || item.content || experimentCards[item.message_id] || runLink(item)">
+                 v-show="item.role === 'user' || item.status !== 'completed' || item.content || experimentCards[item.message_id] || runLink(item) || measurements[item.turn_id]">
           <h2>{{ item.role === "user" ? "你" : "助教" }}</h2>
           <ul v-if="toolProgress[item.turn_id]?.length && item.role === 'assistant'" class="tool-progress"
               aria-label="查证进度" aria-live="polite">
@@ -497,6 +506,7 @@ async function send(prepare?: CaseReference, copy?: Draft) {
           </ul>
           <div v-if="item.role === 'assistant' && item.content" class="chat-reply" v-html="renderReply(item.content)" />
           <p v-else-if="item.content">{{ item.content }}</p>
+          <RunMeasurement v-if="item.role === 'assistant' && measurements[item.turn_id]" followup :result="measurements[item.turn_id]" />
           <div v-if="item.role === 'user' && liveCases[item.turn_id]?.length" class="message-cases" aria-label="本条消息引用的案例">
             <span v-for="source in liveCases[item.turn_id]" :key="source.case_id" class="case-label">{{ versionLabel(source) }}</span>
           </div>
@@ -521,8 +531,10 @@ async function send(prepare?: CaseReference, copy?: Draft) {
                       :disabled="sending || !!activeMessage" @click="send(source)">准备实验</button>
             </div>
           </nav>
-          <ExperimentRunCard v-if="runLink(item)?.run_id" :run-id="runLink(item)!.run_id!"
+          <ExperimentRunCard v-if="runLink(item)?.run_id" :target="runActions.target(current!.conversation_id, runLink(item)!.run_id!)"
+            :conversation-id="current!.conversation_id" :can-analyze="!sending && !activeMessage"
             :can-rerun="canRun && !sending && !activeMessage && !!experimentCards[item.message_id]"
+            @analyze="send(undefined, undefined, runLink(item)!.run_id!)"
             @rerun="send({ ...experimentCards[item.message_id].selection, title: experimentCards[item.message_id].title }, experimentCards[item.message_id])" />
           <section v-else-if="runLink(item)" class="pending-run" aria-label="待核对的实验">
             <p role="status">{{ runBusy[item.message_id] ? '正在核对确认结果…' : '等待确认结果' }}</p>

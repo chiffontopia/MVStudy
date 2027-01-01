@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
 from .case_evidence import read_selected_cases
-from .models import Conversation, Message
+from .models import Conversation, Message, RunLink
 from .turns import AssistantError
 
 TURN_TIMEOUT = 60
@@ -61,8 +61,17 @@ def _completed_pairs(conversation_id):
     ).where(Message.conversation_id == conversation_id, Message.role == "assistant", Message.status == "completed")
 
 
-def _learning_context(session, row, summarize):
+def _learning_context(session, row, summarize, allow_measurements):
     completed = _completed_pairs(row.conversation_id)
+    if not allow_measurements:
+        cutoff = session.scalar(select(func.min(Message.seq)).join(RunLink).where(
+            Message.conversation_id == row.conversation_id, RunLink.run_id.is_not(None),
+        ))
+        if cutoff is not None:
+            # Text remains in G2; without renewed permission only pre-run
+            # complete pairs and summaries that cannot include measurements leave the host.
+            completed = completed.where(Message.seq < cutoff)
+            summarize = summarize and row.summary_through < cutoff
     recent = session.execute(completed.order_by(Message.seq.desc()).limit(6)).all()
     older = []
     if summarize and len(recent) == 6:
@@ -84,7 +93,7 @@ def save_summary(factory, owner_id, conversation_id, message_id, expected, throu
         ).values(summary=summary, summary_through=through)).rowcount == 1
 
 
-def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_model, summarize, *, cases=()):
+def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_model, summarize, *, cases=(), allow_measurements=False):
     try:
         with factory.begin() as session:
             row = owned_conversation(session, owner_id, conversation_id, lock=True) if conversation_id else None
@@ -101,7 +110,7 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
                 last_seq = session.scalar(select(func.max(Message.seq)).where(
                     Message.conversation_id == conversation_id,
                 )) or 0
-                context = _learning_context(session, row, summarize)
+                context = _learning_context(session, row, summarize, allow_measurements)
                 row.updated_at = func.now()
             else:
                 conversation_id = uuid4().hex

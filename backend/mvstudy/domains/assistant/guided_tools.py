@@ -20,6 +20,7 @@ from .chat_model import chat_model
 from .events import deliver_pending, failure_kind, limit_wait, stage_event
 from .learning_context import decision_input
 from .experiment_draft import draft_decision
+from .measurements import COURSE_HINTS, HALVES, measure_run, outbound_measurement, region_input, resolve_run
 from .turns import AssistantError
 
 
@@ -51,6 +52,7 @@ class GuidedEvidence:
     knowledge_ids: list = field(default_factory=list)
     issues: set = field(default_factory=set)
     experiment: dict | None = None
+    measurements: list = field(default_factory=list)
 
     def for_teaching(self):
         facts = {}
@@ -58,6 +60,8 @@ class GuidedEvidence:
             facts["course_excerpts"] = self.excerpts
         if self.algorithms:
             facts["algorithm_facts"] = self.algorithms
+        if self.measurements:
+            facts["run_measurements"] = self.measurements
         if self.issues:
             facts["evidence_limits"] = sorted(self.issues)
         return facts
@@ -93,8 +97,15 @@ async def _decide(settings, summary, recent, question, role, aliases, offered, d
                             "experiment:{mode:'suggest'|'apply',params:{参数:新值}}；只用所给字段，"
                             "假设性问题用 suggest，只有明确编辑请求用 apply。没有实验方案就省略 experiment。"
                             if draft is not None else "")
+        measurement_rules = (
+            "仅当用户要求解读已有产物、数像素、看分布或指定区域时，使用 measure_run，target 固定 run_1。"
+            "该工具可省略 region（全图），也可传 left_half、right_half、top_half、bottom_half，"
+            "或整数 {x,y,width,height}（左上原点、半开区域）。最多同一运行一个区域，"
+            "只按学生指定的范围查，不猜阈值、像素数或输入。不把历史答案当新的测量。"
+            if "measure_run" in offered else ""
+        )
         agent = Agent(name="课程助教决策", model=model,
-                      instructions=RULES + (DISCOVERY_RULES if dictionary else "") + experiment_rules,
+                      instructions=RULES + (DISCOVERY_RULES if dictionary else "") + experiment_rules + measurement_rules,
                       model_settings=ModelSettings(max_tokens=550, tool_choice="none"))
         result = await Runner.run(agent, inputs, max_turns=1, run_config=RunConfig(tracing_disabled=True))
     return json.loads(result.final_output, object_pairs_hook=_unique_object)
@@ -129,10 +140,31 @@ def _batch(data, dictionary, scope, aliases, offered, seen, count):
     # group resolved from this same validated mapping; names cannot mint objects.
     batch = []
     planned = set(seen)
+    measurement = None
+    measurement_seen = False
     for entry in calls:
-        if not isinstance(entry, dict) or entry.keys() != {"tool", "target"} or entry["tool"] not in needs:
+        if not isinstance(entry, dict) or not {"tool", "target"} <= entry.keys() or entry["tool"] not in needs:
             raise ValueError("Unknown tool or arguments")
         tool, target = entry["tool"], entry["target"]
+        if tool == "measure_run":
+            if target != "run_1" or entry.keys() - {"tool", "target", "region"}:
+                raise ValueError("Invalid run alias or arguments")
+            region = entry.get("region")
+            if "region" in entry and region not in HALVES:
+                try:
+                    region = region_input(region)
+                except AssistantError:
+                    raise ValueError("Invalid measurement region") from None
+            if measurement_seen and region != measurement:
+                raise ValueError("Conflicting measurement regions")
+            measurement, measurement_seen = region, True
+            key = (tool, target)
+            if key not in planned:
+                batch.append((tool, (key,)))
+                planned.add(key)
+            continue
+        if entry.keys() != {"tool", "target"}:
+            raise ValueError("Unknown tool arguments")
         if not isinstance(target, str) or not (
             (primary and target == "recommended") or (not primary and target in aliases)
         ):
@@ -147,11 +179,11 @@ def _batch(data, dictionary, scope, aliases, offered, seen, count):
             batch.append((tool, choices))
         else:
             batch.extend((tool, (key,)) for key in choices)
-    if needs and not aliases and not primary:
+    if set(needs) - {"measure_run"} and not aliases and not primary:
         raise ValueError("No authorized object for requested evidence")
     if count + len(batch) + bool(primary) > MAX_CALLS:
         raise ValueError("Tool budget exceeded")
-    return (kind, primary, related), set(needs), batch, aliases, recommended
+    return (kind, primary, related), set(needs), batch, aliases, recommended, measurement
 
 
 def _read_actor(factory, owner_id):
@@ -167,7 +199,7 @@ def _checked_cases(session, actor, selections, automatic):
             raise CatalogError("not_found", "案例版本已变更。", 404)
 
 
-def _operation(factory, owner_id, tool, selections, question, recommended, evidence, deadline):
+def _operation(factory, owner_id, tool, selections, question, recommended, evidence, deadline, run_scope, region):
     tool_deadline = min(deadline, monotonic() + 4)
     with factory() as session:
         limit_wait(session, tool_deadline)
@@ -181,11 +213,18 @@ def _operation(factory, owner_id, tool, selections, question, recommended, evide
                 remaining = COURSE_BUDGET_BYTES - sum(len(json.dumps(e, ensure_ascii=False).encode())
                                                       for e in evidence.excerpts)
                 aliases = {case["case_id"]: alias for alias, case in selections}
-                data = collect_case_evidence(session, actor, cases, question, recommended=recommended,
+                query = question
+                if run_scope and run_scope.case_id in aliases:
+                    query += " " + COURSE_HINTS.get(run_scope.case_id, "")
+                data = collect_case_evidence(session, actor, cases, query, recommended=recommended,
                                              remaining=remaining, offset=len(evidence.excerpts), aliases=aliases)
                 excerpts, _, notices = data
                 result = ("partial" if notices else "available") if excerpts else (
                     "material_missing" if any(n["reason"] == "missing" for n in notices) else "no_evidence")
+            elif tool == "measure_run":
+                run, selection = resolve_run(session, actor, run_scope.secret, run_scope.conversation_id, run_scope.target)
+                data = measure_run(session, actor, run, selection, region=region)
+                result = "available" if data["metrics"] or data["histograms"] else "no_evidence"
             else:
                 (alias, selection), = selections
                 catalog_result = catalog(session, actor, **selection)
@@ -202,7 +241,7 @@ def _operation(factory, owner_id, tool, selections, question, recommended, evide
             stage_event(session, tool, actor, {}, None)
             session.commit()
             raise
-        stage_event(session, tool, actor, {}, {})
+        stage_event(session, tool, actor, {}, {"run_id": data["run_id"]} if tool == "measure_run" else {})
         session.commit()
         return result, data
 
@@ -216,7 +255,7 @@ def _publish(factory, deadline):
 
 
 async def guided_turn(factory, owner_id, settings, summary, recent, question, cases, deadline, active, evidence,
-                      *, discovery_enabled, excerpts_enabled, algorithms_enabled, draft=None):
+                      *, discovery_enabled, excerpts_enabled, algorithms_enabled, draft=None, run_scope=None):
     """Yield only verified progress or a local clarification; evidence is ready for teaching after exit."""
     dictionary, scope = {}, {}
     try:
@@ -234,7 +273,7 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
         log.warning("课程工具范围未确认 (%s)", failure_kind(error))
         evidence.issues.add("tools_unavailable")
         return
-    if not (dictionary or cases):
+    if not (dictionary or cases or run_scope):
         return
     aliases = _aliases(cases)
     offered = set()
@@ -242,22 +281,26 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
         offered.add("read_course")
     if algorithms_enabled:
         offered.add("list_algorithms")
+    if run_scope:
+        offered.add("measure_run")
     seen, outcomes = set(), []
     count = 0
     recommended = None
     knowledge_ids = []
-    direct = bool(cases and not algorithms_enabled)
+    direct = bool(cases and not algorithms_enabled and not run_scope)
     try:
         for slot in range(1 if direct else 2):
             if not active():
                 return
+            region = None
             if direct:
                 kind, primary, related, chosen = "none", None, [], None
                 needs = {"read_course"}
                 batch = [("read_course", tuple(("read_course", alias) for alias in aliases))]
             else:
                 try:
-                    data = await _decide(settings, summary, recent, question, role, list(aliases), offered,
+                    resources = [*aliases, *(["run_1"] if run_scope else [])]
+                    data = await _decide(settings, summary, recent, question, role, resources, offered,
                                          dictionary, outcomes, deadline, (draft or {}) if algorithms_enabled and slot == 0 else None)
                 except (json.JSONDecodeError, InvalidDecision):
                     evidence.issues.add("decision_rejected")
@@ -267,7 +310,7 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                     evidence.issues.add("decision_unavailable")
                     return
                 try:
-                    (kind, primary, related), needs, batch, aliases, chosen = _batch(
+                    (kind, primary, related), needs, batch, aliases, chosen, region = _batch(
                         data, dictionary, scope, aliases, offered, seen, count,
                     )
                     if "experiment" in data:
@@ -279,6 +322,11 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                     return
             if kind == "clarify":
                 message = clarification(related)
+                yield "action.required", {"kind": "needs_input", "message": message}
+                yield "message.delta", {"text": message}
+                return
+            if any(tool == "measure_run" for tool, _ in batch) and run_scope.target is None:
+                message = "这个会话有多次运行。请在要查看的实验卡片上点「分析结果」。"
                 yield "action.required", {"kind": "needs_input", "message": message}
                 yield "message.delta", {"text": message}
                 return
@@ -299,9 +347,11 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                 with factory() as session:
                     limit_wait(session, deadline)
                     actor = load_current_actor(session, owner_id)
-                    targets = {alias: aliases[alias] for _, keys in batch for _, alias in keys}
+                    targets = {alias: aliases[alias] for tool, keys in batch if tool != "measure_run" for _, alias in keys}
                     _checked_cases(session, actor, targets.values(), recommended is not None)
-            except CatalogError as error:
+                    if any(tool == "measure_run" for tool, _ in batch):
+                        resolve_run(session, actor, run_scope.secret, run_scope.conversation_id, run_scope.target)
+            except (AssistantError, CatalogError, RunError) as error:
                 if direct:
                     if error.status in {401, 403}:
                         raise AssistantError("case_access_denied", "没有读取案例的权限。", error.status) from None
@@ -326,8 +376,8 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                     return
                 try:
                     status, data = _operation(
-                        factory, owner_id, tool, [(alias, aliases[alias]) for _, alias in keys],
-                        question, recommended, evidence, deadline,
+                        factory, owner_id, tool, [] if tool == "measure_run" else [(alias, aliases[alias]) for _, alias in keys],
+                        question, recommended, evidence, deadline, run_scope, region,
                     )
                     if tool == "read_course":
                         excerpts, citations, notices = data
@@ -341,6 +391,12 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                             evidence.knowledge_ids = knowledge_ids
                     elif tool == "list_algorithms":
                         evidence.algorithms.append(data)
+                    elif tool == "measure_run":
+                        if status == "available":
+                            evidence.measurements.append(outbound_measurement(data))
+                            yield "artifact.created", {"kind": "run_measurement", "measurement": data}
+                        else:
+                            evidence.issues.add("measurement_not_supported")
                     elif status == "no_evidence":
                         evidence.issues.add("course_incomplete")
                 except (AssistantError, CatalogError, RunError) as error:
@@ -357,8 +413,9 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
 
             # Decision two can fill only a real gap, not retry a failed or
             # answered operation. No new course/algorithm fact means stop.
-            offered = {tool for tool in needs if any((tool, alias) not in seen for alias in aliases)}
-            if not offered or not (evidence.excerpts or any(f["names"] for f in evidence.algorithms)) or count >= MAX_CALLS:
+            offered = {tool for tool in needs if any((tool, alias) not in seen
+                       for alias in (["run_1"] if tool == "measure_run" else aliases))}
+            if not offered or not (evidence.measurements or evidence.excerpts or any(f["names"] for f in evidence.algorithms)) or count >= MAX_CALLS:
                 if offered:
                     evidence.issues.add("evidence_incomplete")
                 break

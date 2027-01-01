@@ -73,15 +73,21 @@ def _binding(actor, link, conversation_id):
 
 def read_run_receipt(secret, actor, conversation_id, run_id, receipt):
     """G5 verifies a receipt before using selection; callers still reauthorize A3 and F1."""
+    serializer = _serializer(secret, "receipt")
+    expired = False
     try:
         if not isinstance(receipt, str) or len(receipt) > 8192:
             raise BadData("invalid receipt")
-        claim = _serializer(secret, "receipt").loads(receipt, max_age=RECEIPT_SECONDS)
+        try:
+            claim = serializer.loads(receipt, max_age=RECEIPT_SECONDS)
+        except SignatureExpired:
+            expired = True
+            claim = serializer.loads(receipt)  # Still verify signature and binding; expiry only drops input access.
     except BadData:
         raise AssistantError("invalid_receipt", "实验回执无效或已过期。") from None
     if (claim["owner_id"], claim["conversation_id"], claim["run_id"]) != (actor["user_id"], conversation_id, run_id):
         raise AssistantError("invalid_receipt", "实验回执不属于该运行。")
-    return claim["selection"]
+    return None if expired else claim["selection"]
 
 
 def linked_runs(session, conversation_id, *, include_pending=False):

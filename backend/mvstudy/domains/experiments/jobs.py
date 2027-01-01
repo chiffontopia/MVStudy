@@ -175,14 +175,17 @@ def _public(row: Run) -> dict:
     }
 
 
-def get_run(session: Session, actor: dict, run_id: str) -> dict:
+def get_run(session: Session, actor: dict, run_id: str, *, include_source=False) -> dict:
     owner_id = require_access(actor)
     if not _id(run_id):
         raise RunError("not_found", "运行记录不存在。", 404)
     row = session.scalar(select(Run).where(Run.run_id == run_id, Run.owner_id == owner_id))
     if row is None:
         raise RunError("not_found", "运行记录不存在。", 404)
-    return _public(row)
+    result = _public(row)
+    if include_source:
+        result["source"] = {key: getattr(row, key) for key in ("case_id", "version", "algorithm_id", "algorithm_version")}
+    return result
 
 
 def list_runs(session: Session, actor: dict, case_id=None, version=None) -> list[dict]:

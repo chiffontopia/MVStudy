@@ -119,3 +119,54 @@ test("刷新后从空正文消息仅按原编号重查 A3，迟到结果不会�
     expect(fetcher.mock.calls.map(([url]) => url).filter(url => url.startsWith(actions))).toEqual([]);
   } finally { wrapper.unmount(); }
 });
+
+test("成功卡片先本地显示真实测量，再用具体运行追问", async () => {
+  const urlStub = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
+  const requests: { url: string; body?: Record<string, unknown> }[] = [];
+  let reply: object | undefined;
+  const data = {
+    run_id: run.run_id, source: { ...canny, file_id: "png-1", algorithm_id: "canny", algorithm_version: "1" },
+    size: { width: 384, height: 240 }, region: { x: 0, y: 0, width: 384, height: 240 },
+    metrics: { edge_pixels: { value: 559, unit: "px" }, edge_density: { value: 559 / 92160, unit: "ratio", denominator: 92160 } },
+    histograms: {}, input_basis: "receipt_missing",
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ url, body });
+    if (url === history) return Response.json({ items: [meta] });
+    if (url === history + "/run-chat") return Response.json({ ...meta, messages: [
+      { message_id: "run-message", turn_id: "draft", role: "assistant", status: "completed",
+        content: "", run_id: run.run_id, action_id: "action-original" },
+      ...(reply ? [reply] : []),
+    ] });
+    if (url === "/api/runs/" + run.run_id) return Response.json({ ...run, status: "succeeded", error: null,
+      outputs: [{ file_id: "png-1", label: algorithm.name }] });
+    if (url.endsWith("/outputs/png-1")) return new Response("fixture", { headers: { "Content-Type": "image/png" } });
+    if (url === "/api/assistant/measurements") return Response.json({ items: [data] });
+    if (url === "/api/assistant/chat") {
+      reply = { message_id: "explanation", turn_id: body!.turn_id, role: "assistant", status: "completed", content: "所选区域没有白边缘。" };
+      const frames = [
+        ["turn.started", {}],
+        ["artifact.created", { kind: "run_measurement", measurement: { ...data, region: { x: 192, y: 0, width: 192, height: 240 },
+          metrics: { edge_pixels: { value: 0, unit: "px" } } } }],
+        ["message.delta", { text: "所选区域没有白边缘。" }],
+        ["turn.completed", { status: "completed" }],
+      ];
+      return new Response(frames.map(([name, values], i) => `event: ${name}\ndata: ${JSON.stringify({
+        conversation_id: meta.conversation_id, turn_id: body!.turn_id, message_id: "explanation", seq: i + 1, ...(values as object),
+      })}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
+    }
+    return Response.json({ items: [] });
+  }));
+  const { wrapper } = await entry("run-chat");
+  try {
+    const card = wrapper.get('[aria-label="实验运行"]');
+    expect(card.text()).toContain("559");
+    expect(card.text()).toContain("92,160");
+    expect(requests.some(({ url }) => url === "/api/assistant/chat")).toBe(false);
+    await card.findAll("button").find(button => button.text() === "分析结果")!.trigger("click");
+    await flushPromises();
+    expect(requests.find(({ url }) => url === "/api/assistant/chat")?.body?.targets).toEqual([{ run_id: run.run_id }]);
+    expect(wrapper.get('[aria-label="本轮实测"]').text()).toContain("192");
+  } finally { wrapper.unmount(); urlStub.mockRestore(); }
+});

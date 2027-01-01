@@ -31,7 +31,7 @@ export type DraftSnapshot = CaseSelection & {
 };
 export type DraftProposal = { case: CaseSelection; base_revision: null }
   | { base_revision: number; params: Record<string, ParamValue>; apply: boolean };
-export type ChatInput = { turn_id: string; message: string; conversation_id?: string; cases?: CaseSelection[]; draft?: CaseSelection | DraftSnapshot };
+export type ChatInput = { turn_id: string; message: string; conversation_id?: string; cases?: CaseSelection[]; draft?: CaseSelection | DraftSnapshot; targets?: RunTarget[] };
 export type ExperimentInput = { file_id: string; name: string; media_type: string };
 export type RunSelection = CaseSelection & { conversation_id: string; message_id: string;
   algorithm_id: string; algorithm_version: string; input_file_id: string; params: Record<string, ParamValue> };
@@ -39,6 +39,15 @@ export type ActionLink = { action_id: string; run_id: string | null };
 export type ActionState = ActionLink & { revision: number };
 export type PreparedAction = { action_id: string; revision: number; confirmation: string };
 export type RunTarget = { run_id: string; receipt?: string };
+export type Measurement = {
+  run_id: string;
+  source: CaseSelection & { file_id: string; algorithm_id: string; algorithm_version: string };
+  size: { width: number; height: number };
+  region: { x: number; y: number; width: number; height: number };
+  input_basis?: "verified" | "receipt_missing" | "input_unavailable";
+  metrics: Record<string, { value: number | null; unit: "px" | "ratio" | "gray" | "levels"; denominator?: number }>;
+  histograms: Partial<Record<"input" | "output", number[]>>;
+};
 
 export type Transcript = Conversation & { messages: Message[] };
 
@@ -110,7 +119,13 @@ export async function getAction(actionId: string, signal: AbortSignal): Promise<
   return (await request(actionPath(actionId), { signal: actionSignal(signal), cache: "no-store" })).json();
 }
 
-export const toolLabels = { find_cases: "查找案例", read_course: "读取讲义", list_algorithms: "查询算法" };
+export async function measure(conversationId: string, target: RunTarget, signal: AbortSignal): Promise<{ items: Measurement[] }> {
+  return (await request("/measurements", { method: "POST", signal: actionSignal(signal),
+    body: JSON.stringify({ conversation_id: conversationId, targets: [target] }),
+  })).json();
+}
+
+export const toolLabels = { find_cases: "查找案例", read_course: "读取讲义", list_algorithms: "查询算法", measure_run: "测量结果" };
 export const toolStatuses = {
   running: "进行中", available: "完成", partial: "仅找到部分依据", no_evidence: "未找到依据",
   material_missing: "课程材料缺失", not_deployed: "算法未部署",
@@ -122,6 +137,7 @@ type TurnEvent =
   | { type: "started"; conversation: string; messageId: string }
   | { type: "delta"; text: string }
   | { type: "citation"; citation: Citation }
+  | { type: "measurement"; measurement: Measurement }
   | { type: "tool"; progress: ToolProgress }
   | { type: "draft"; proposal: DraftProposal }
   | { type: "completed"; status: "completed" | "stopped"; notices: EvidenceNotice[] };
@@ -186,6 +202,10 @@ export async function streamTurn(
           onEvent({ type: "delta", text: payload.text });
         } else if (event === "citation" && isCitation(payload)) {
           onEvent({ type: "citation", citation: payload });
+        } else if (event === "artifact.created" && payload.kind === "run_measurement"
+                   && identifier.test(payload.measurement?.run_id ?? "") && payload.measurement?.region
+                   && payload.measurement?.source && payload.measurement?.metrics && payload.measurement?.histograms) {
+          onEvent({ type: "measurement", measurement: payload.measurement });
         } else if (event === "action.required" && payload.kind === "experiment_draft") {
           const { base_revision, case: selection, params, apply } = payload;
           if (base_revision === null && typeof selection?.case_id === "string" && identifier.test(selection.case_id)
