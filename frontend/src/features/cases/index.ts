@@ -1,4 +1,4 @@
 export { default as CaseListPage } from "./CaseListPage.vue";
 export { default as CaseDetailPage } from "./CaseDetailPage.vue";
 export * from "./api";
-export { caseFilters } from "./navigation";
+export { caseFilters, caseSourceAnchor } from "./navigation";

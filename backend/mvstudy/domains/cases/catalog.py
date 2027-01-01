@@ -80,11 +80,11 @@ def list_cases(
     ]
 
 
-def read_case(session: Session, actor: dict | None, case_id: str, version: int) -> dict:
+def read_case(session: Session, actor: dict | None, case_id: str, version: int | None) -> dict:
     """案例详情：按指定版本取，不跟随 current_version。
 
     这就是"旧链接永远旧版本"的实现点：即便案例已经发到 v3，
-    请求 v1 仍然返回 v1 的标题、描述与材料清单。
+    请求 v1 仍然返回 v1 的标题、描述与材料清单。内部调用传 None 取当前版。
     """
 
     access.require(actor, READ_PERMISSION)
@@ -92,11 +92,13 @@ def read_case(session: Session, actor: dict | None, case_id: str, version: int) 
     result = session.execute(
         select(CaseVersion, Case.current_version)
         .join(Case, Case.case_id == CaseVersion.case_id)
-        .where(CaseVersion.case_id == case_id, CaseVersion.version == version)
+        .where(CaseVersion.case_id == case_id,
+               CaseVersion.version == (Case.current_version if version is None else version))
     ).one_or_none()
     if result is None:
         raise not_found()
     row, current_version = result
+    version = row.version
 
     materials = (
         session.execute(

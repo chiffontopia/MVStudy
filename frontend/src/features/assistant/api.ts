@@ -12,7 +12,14 @@ export type Message = {
   role: "user" | "assistant";
   content: string;
   status: "streaming" | "completed" | "stopped" | "failed";
+  referenced_case_ids?: string[];
+  referenced_cases?: CaseReference[];
 };
+
+export type CaseSelection = { case_id: string; version: number };
+export type CaseReference = CaseSelection & { title: string };
+export type Citation = CaseReference & { material_id: string; locator: string; section: number };
+export type EvidenceNotice = CaseReference & { reason: "missing" | "no_match" | "no_material" | "budget" };
 
 export type Transcript = Conversation & { messages: Message[] };
 
@@ -59,10 +66,20 @@ export async function stopTurn(id: string, signal: AbortSignal): Promise<{ statu
 type TurnEvent =
   | { type: "started"; conversation: string; messageId: string }
   | { type: "delta"; text: string }
-  | { type: "completed"; status: "completed" | "stopped" };
+  | { type: "citation"; citation: Citation }
+  | { type: "completed"; status: "completed" | "stopped"; notices: EvidenceNotice[] };
+
+const identifier = /^[A-Za-z0-9_-]{1,128}$/;
+function isCitation(value: Citation) {
+  return typeof value.case_id === "string" && identifier.test(value.case_id)
+    && Number.isSafeInteger(value.version) && value.version > 0
+    && typeof value.material_id === "string" && identifier.test(value.material_id)
+    && typeof value.locator === "string" && typeof value.title === "string"
+    && Number.isSafeInteger(value.section) && value.section >= 0;
+}
 
 export async function streamTurn(
-  input: { turn_id: string; message: string; conversation_id?: string },
+  input: { turn_id: string; message: string; conversation_id?: string; cases?: CaseSelection[] },
   signal: AbortSignal,
   onEvent: (event: TurnEvent) => void,
 ) {
@@ -107,10 +124,13 @@ export async function streamTurn(
         sequence = payload.seq;
         if (event === "message.delta" && typeof payload.text === "string") {
           onEvent({ type: "delta", text: payload.text });
+        } else if (event === "citation" && isCitation(payload)) {
+          onEvent({ type: "citation", citation: payload });
         } else if (event === "turn.failed") {
           throw new ChatError(payload.message || "回答未完成。", conversation);
         } else if (event === "turn.completed" && (payload.status === "completed" || payload.status === "stopped")) {
-          onEvent({ type: "completed", status: payload.status });
+          onEvent({ type: "completed", status: payload.status,
+            notices: Array.isArray(payload.case_evidence) ? payload.case_evidence : [] });
           return;
         }
       }

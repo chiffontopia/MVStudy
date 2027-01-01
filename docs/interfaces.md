@@ -114,7 +114,7 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 | 方法与路径 | 输入 → 成功响应 | 边界 |
 |---|---|---|
 | GET /assistant/conversations | 无 → items，每项含 conversation_id、title、updated_at，最近活动在前 | 只列本人，不返回摘要、他人标题或待发草稿 |
-| GET /assistant/conversations/{id} | 无 → 会话基本信息、按 seq 正序的 messages（消息字段及已授权的 action_id、run_id 关联） | 状态和图片另查 A3。历史案例 ID 重新按 C1 解析，不回传旧材料或内部摘要 |
+| GET /assistant/conversations/{id} | 无 → 会话基本信息、按 seq 正序的 messages（消息字段及已授权的 action_id、run_id 关联） | 状态和图片另查 A3。对有历史案例 ID 的用户消息，另返回 C1 当前可读的 `referenced_cases: [{case_id,version,title}]`，不回传旧材料或内部摘要 |
 | PATCH /assistant/conversations/{id}；DELETE 同址 | PATCH 仅 title → 更新后的基本信息；DELETE → 204 | 空白标题 400；未登录 401，他人或已删除 404。新建不单设 POST，首发走 G3 |
 
 ### G3 对话与停止
@@ -125,10 +125,10 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 | 事件 | 业务负载 |
 |---|---|
 | tool.started / tool.completed / tool.failed | call_id、已校验的工具名；结束时附可显示状态或安全错误。只报告实际调用，不流出内部推理、原始工具参数或文件 |
-| citation / artifact.created | 本轮已核验的 case_id、version、material_id、locator；或带来源、单位的本地测量结果。仅本轮展示 |
+| citation / artifact.created | 本轮已核验的 case_id、version、material_id、locator，及案例 title、章节序号 section（Markdown 从 1 起，0 表示全文）；或带来源、单位的本地测量结果。仅本轮展示 |
 | action.required | kind 为 needs_input 或 experiment_draft；给缺项或待应用的参数变更与 base_revision，不能代表已入队 |
 | message.delta | 追加正文 text。按回合路由，同一 seq 不重复追加 |
-| turn.completed / turn.failed | 前者 status 为 completed 或 stopped；后者给 code、message。先落终态再通知，追问或草稿也可正常结束本轮 |
+| turn.completed / turn.failed | 前者 status 为 completed 或 stopped；完成时可附 `case_evidence: [{case_id,version,title,reason}]`（missing / no_material / no_match / budget）。后者给 code、message。先落终态再通知，追问或草稿也可正常结束本轮 |
 
 - **POST /assistant/turns/{turn_id}/stop**：仅本人，返回当前终态；已结束不改写。停止或断流中止本轮生成，保留已经收到并落库的部分，标 stopped；进程中断遗留 streaming 超过整轮截止时间后在读回或续发前转 failed。发送首帧前走通用 HTTP 错误；首帧后不可改 HTTP 状态，以失败事件和恢复状态表示。停止生成不取消实验。
 

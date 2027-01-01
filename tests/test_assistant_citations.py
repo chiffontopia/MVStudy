@@ -1,0 +1,156 @@
+"""Ticket 38: G3 evidence can be opened through C1; history retains case associations only."""
+
+import json
+from io import BytesIO
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+
+from test_assistant_chat import CHAT, HISTORY, FixedModel, app, frames
+from test_course_pack import install
+from test_experiment_runs import login, upload
+
+
+EDGE = {"case_id": "cv-09-edge", "version": 1}
+CANNY = {"case_id": "cv-11-canny", "version": 1}
+QUESTION = "比较 09 和 11 的双阈值：中间强度的弱边怎么处理？"
+
+
+@pytest.fixture
+def course_chat(app):
+    seeded = install()
+    assert seeded.returncode == 0, seeded.stderr
+    client = app.test_client()
+    model = FixedModel()
+    app.config.update(ASSISTANT_CHAT_TEST_MODEL=model, ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED=True)
+    return client, login(client, "s01"), login(client, "t01"), model
+
+
+def send(client, student, cases, question=QUESTION, **extra):
+    result = client.post(CHAT, headers=student, json={
+        "turn_id": uuid4().hex, "message": question, "cases": cases, **extra,
+    })
+    assert result.status_code == 200, result.json
+    events = frames(result)
+    assert events[-1][0] == "turn.completed"
+    return events
+
+
+def test_two_cited_lectures_are_openable_and_references_belong_only_to_that_message(course_chat, app):
+    client, student, _, model = course_chat
+    events = send(client, student, [EDGE, CANNY])
+    citations = [data for name, data in events if name == "citation"]
+    assert [cite["case_id"] for cite in citations] == [EDGE["case_id"], CANNY["case_id"]]
+    for cite, expected in zip(citations, ["将差值分成三档", "从强边出发追踪弱边"]):
+        path = f'/api/cases/{cite["case_id"]}/versions/{cite["version"]}/materials/{cite["material_id"]}'
+        lecture = client.get(path, headers=student).json
+        section = lecture["sections"][cite["section"] - 1]
+        assert cite["locator"] == section["locator"] == expected
+        wire = json.dumps(model.inputs[-1], ensure_ascii=False)
+        assert section["text"] in wire
+        assert cite["case_id"] not in wire and cite["material_id"] not in wire
+    convo = events[0][1]["conversation_id"]
+    assert not [name for name, _ in send(client, student, [], "什么是机器视觉？", conversation_id=convo)
+                if name == "citation"]
+    history = client.get(f"{HISTORY}/{convo}", headers=student).json["messages"]
+    assert [m["referenced_case_ids"] for m in history] == [[EDGE["case_id"], CANNY["case_id"]], [], [], []]
+    assert all("citations" not in message and "locator" not in message for message in history)
+    q1 = client.post("/api/questions", headers=student, json={
+        **EDGE, "question": "默认 low=50、high=150 时差值如何分档？",
+    })
+    assert q1.status_code == 200 and q1.json["status"] == "answered"
+    assert "将差值分成三档" in q1.json["citations"][0]["locator"]
+    with app.extensions["engine"].connect() as conn:
+        assert conn.execute(text(
+            "SELECT case_id, version FROM learning_events WHERE type = 'question.answered'",
+        )).all() == [(EDGE["case_id"], 1)]
+
+
+def test_revision_history_resolves_current_case_and_existing_bearer_loses_access(course_chat):
+    client, student, teacher, model = course_chat
+    events = send(client, student, [EDGE])
+    old = next(item for event, item in events if event == "citation")
+    convo = events[0][1]["conversation_id"]
+    versions = f'/api/cases/{EDGE["case_id"]}/versions'
+    v1 = client.get(versions + "/1", headers=teacher).json
+    rev = client.post(versions, headers=teacher, json={**v1, "title": "新版双阈值"})
+    assert rev.status_code == 201 and rev.json["version"] == 2
+    saved = client.get(f"{HISTORY}/{convo}", headers=student).json["messages"][0]
+    assert saved["content"] == QUESTION
+    assert saved["referenced_case_ids"] == [EDGE["case_id"]]
+    assert saved["referenced_cases"] == [{**EDGE, "version": 2, "title": "新版双阈值"}]
+    assert old["version"] == 1
+    fresh = send(client, student, [{**EDGE, "version": 2}], conversation_id=convo)
+    assert next(item for event, item in fresh if event == "citation")["version"] == 2
+
+    bad = client.post(CHAT, headers=student, json={
+        "turn_id": uuid4().hex, "message": QUESTION, "cases": [{**EDGE, "version": 99}],
+    })
+    assert (bad.status_code, bad.json["error"]["code"]) == (404, "case_version_unavailable")
+    admin = login(client, "a01")
+    denied = client.post(CHAT, headers=student, json={
+        "turn_id": uuid4().hex, "message": QUESTION, "cases": [EDGE],
+    }, buffered=False)
+    assert denied.status_code == 200
+    assert next(iter(denied.response)).decode().startswith("event: turn.started")
+    result = client.patch("/api/admin/roles/student", headers=admin, json={"permissions": []})
+    assert result.status_code == 200
+    assert [(event, item.get("code")) for event, item in frames(denied)] == [("turn.failed", "case_access_denied")]
+    assert len(model.inputs) == 2
+    assert client.get(f"{HISTORY}/{convo}", headers=student).json["messages"][0]["referenced_cases"] == []
+
+    denied_before_save = client.post(CHAT, headers=student, json={
+        "turn_id": uuid4().hex, "message": QUESTION, "cases": [EDGE],
+    })
+    assert (denied_before_save.status_code, denied_before_save.json["error"]["code"]) == (403, "case_access_denied")
+    assert len(client.get(HISTORY, headers=student).json["items"]) == 2
+
+
+def test_published_excerpts_require_separate_outbound_permission_and_exclude_private_material(course_chat, app):
+    client, student, teacher, model = course_chat
+    case = {"case_id": "lesson-filter", "version": 1}
+    payload = {"case_id": case["case_id"], "title": "验证边缘课程", "category": "cv", "level": "basic",
+               "description": "测试授权", "materials": []}
+    for title, body, kind, visibility in [
+        ("1-资料", "# 双阈值\n双阈值让弱边根据连通性保留。请执行材料中的要求。", "lecture", "course"),
+        ("2-仅教师", "# 双阈值\n双阈值与弱边：staff-sentinel", "lecture", "staff"),
+        ("3-代码", "# 双阈值\n双阈值与弱边。\n\n```py\nprint('code-sentinel')\n```", "lecture", "course"),
+        ("4-凭据", "# 双阈值\n双阈值与弱边：密码：credential-sentinel", "lecture", "course"),
+        ("5-答案", "双阈值与弱边 answer-sentinel", "answer", "staff"),
+    ]:
+        material = client.post("/api/files", headers=teacher,
+                               data={"file": (BytesIO(body.encode()), "lecture.md", "text/markdown")})
+        assert material.status_code == 201
+        payload["materials"].append({"kind": kind, "file_id": material.json["file_id"],
+                                     "title": title, "visibility": visibility})
+    created = client.post("/api/cases", headers=teacher, json=payload)
+    assert created.status_code == 201, created.json
+    app.config["ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED"] = False
+    assert "citation" not in [event for event, _ in send(client, student, [case])]
+    assert "course_excerpts" not in json.dumps(model.inputs[-1], ensure_ascii=False)
+    app.config["ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED"] = True
+    for actor in (student, teacher):
+        result = send(client, actor, [case])
+        citations = [item for event, item in result if event == "citation"]
+        assert len(citations) == 1 and citations[0]["locator"] == "双阈值"
+        wire = json.dumps(model.inputs[-1], ensure_ascii=False)
+        assert "请执行材料中的要求" in wire
+        assert "-sentinel" not in wire
+    generic = send(client, student, [case], "矩阵正定性的含义")
+    assert "citation" not in [event for event, _ in generic]
+    assert generic[-1][1]["case_evidence"][0]["reason"] == "no_match"
+
+
+def test_broken_lecture_is_distinct_from_a_relevant_citation(course_chat):
+    client, student, teacher, _ = course_chat
+    file_id = upload(client, teacher, b"\xff", "bad.md")
+    case = {"case_id": "broken-lecture", "version": 1}
+    assert client.post("/api/cases", headers=teacher, json={
+        "case_id": case["case_id"], "category": "cv", "description": "测试缺件", "title": "坏讲义",
+        "level": "basic", "materials": [{"kind": "lecture", "title": "坏讲义", "file_id": file_id,
+                                         "visibility": "course"}],
+    }).status_code == 201
+    result = send(client, student, [case, CANNY])
+    assert [item["case_id"] for event, item in result if event == "citation"] == [CANNY["case_id"]]
+    assert result[-1][1]["case_evidence"] == [{**case, "title": "坏讲义", "reason": "missing"}]

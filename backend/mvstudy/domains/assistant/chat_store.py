@@ -7,6 +7,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
+from .case_evidence import read_selected_cases
 from .models import Conversation, Message
 from .turns import AssistantError
 
@@ -53,7 +54,7 @@ def _recent_pairs(session, conversation_id):
     return pairs
 
 
-def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_model):
+def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_model, *, cases=()):
     try:
         with factory.begin() as session:
             row = owned_conversation(session, owner_id, conversation_id, lock=True) if conversation_id else None
@@ -64,6 +65,7 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
                     Message.conversation_id == conversation_id, Message.status == "streaming",
                 )):
                     raise AssistantError("turn_in_progress", "当前回答尚未结束。", 409)
+            read_selected_cases(session, owner_id, cases)
             settings = resolve_model()
             if row:
                 last_seq = session.scalar(select(func.max(Message.seq)).where(
@@ -81,7 +83,8 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
             message_id = uuid4().hex
             session.add_all([
                 Message(message_id=uuid4().hex, conversation_id=conversation_id, turn_id=turn_id,
-                        seq=last_seq + 1, role="user", content=question, status="completed"),
+                        seq=last_seq + 1, role="user", content=question, status="completed",
+                        referenced_case_ids=[case["case_id"] for case in cases]),
                 Message(message_id=message_id, conversation_id=conversation_id, turn_id=turn_id,
                         seq=last_seq + 2, role="assistant", content="", status="streaming"),
             ])

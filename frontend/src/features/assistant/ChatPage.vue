@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { useRouter } from "vue-router";
-import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, type Conversation, type Transcript } from "./api";
+import { useRoute, useRouter } from "vue-router";
+import { ApiError, caseSourceAnchor, listCases, readCase } from "../cases";
+import { currentActor } from "../platform";
+import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, type CaseReference, type CaseSelection, type Citation, type Conversation, type EvidenceNotice, type Transcript } from "./api";
 import { renderReply } from "./replyMarkdown";
 
 const props = defineProps<{ chat: string }>();
 const router = useRouter();
+const route = useRoute();
 const items = ref<Conversation[]>([]);
 const current = ref<Transcript>();
 const draft = ref("");
@@ -21,15 +24,70 @@ const titleInput = ref<HTMLInputElement>();
 const editing = ref(false);
 const messageArea = ref<HTMLElement>();
 const textarea = ref<HTMLTextAreaElement>();
+const casePicker = ref<HTMLSelectElement>();
+const picks = ref<CaseReference[]>([]);
+const caseOptions = ref<CaseReference[]>([]);
+const caseListFailed = ref(false);
+const preselecting = ref(false);
+const canReadCases = computed(() => currentActor.value?.permissions.includes("case.read"));
+const liveCases = ref<Record<string, CaseReference[]>>({});
+const sources = ref<Record<string, Citation[]>>({});
+const caseNotices = ref<Record<string, EvidenceNotice[]>>({});
 const activeMessage = computed(() => current.value?.messages.find(item => item.status === "streaming"));
 const owner = new AbortController();
 let view = new AbortController();
 let historyVersion = 0;
-let attempt: { turn_id: string; message: string } | undefined;
+let attempt: { turn_id: string; message: string; cases?: CaseSelection[] } | undefined;
 onBeforeUnmount(() => { owner.abort(); view.abort(); });
 
 const link = (chat: string) => ({ path: "/assistant", query: { chat } });
 const failure = (error: unknown) => error instanceof ChatError ? error.message : "无法连接服务，请重试。";
+const noticeText = { missing: "课程材料缺失", no_match: "未找到相关摘录", no_material: "没有可用的课程材料", budget: "摘录超出本轮用量" };
+const versionLabel = (item: CaseReference) => item.title + " v" + item.version;
+const sourcePath = (item: CaseReference, hash?: string) => ({
+  name: "case-detail", params: { caseId: item.case_id, version: item.version }, hash,
+});
+
+async function refreshCases() {
+  caseListFailed.value = false;
+  try {
+    const result = await listCases();
+    if (!owner.signal.aborted) caseOptions.value = result.items;
+  } catch {
+    if (!owner.signal.aborted) caseListFailed.value = true;
+  }
+}
+
+async function preselect(caseId: unknown, rawVersion: unknown, signal: AbortSignal) {
+  const version = Number(rawVersion);
+  if (typeof caseId !== "string" || typeof rawVersion !== "string" || !Number.isInteger(version) || version < 1) return;
+  preselecting.value = true;
+  try {
+    const item = await readCase(caseId, version);
+    if (!signal.aborted) picks.value = [item];
+  } catch (error) {
+    if (!signal.aborted) notice.value = error instanceof ApiError ? error.message : failure(error);
+  } finally {
+    if (!signal.aborted) preselecting.value = false;
+  }
+}
+
+function addCase(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const item = caseOptions.value.find(item => item.case_id === select.value);
+  if (item && picks.value.length < 3 && !picks.value.some(pick => pick.case_id === item.case_id)) {
+    picks.value.push(item);
+    attempt = undefined;
+  }
+  select.value = "";
+}
+
+async function removeCase(caseId: string) {
+  picks.value = picks.value.filter(item => item.case_id !== caseId);
+  attempt = undefined;
+  await nextTick();
+  (casePicker.value?.disabled ? textarea.value : casePicker.value ?? textarea.value)?.focus();
+}
 
 async function refreshHistory() {
   const version = ++historyVersion;
@@ -68,8 +126,8 @@ async function refreshChat(chat: string, signal: AbortSignal, quiet = false) {
   }
 }
 
-watch(() => props.chat, (chat, previous) => {
-  if (previous === "new" && sending.value && current.value?.conversation_id === chat) return;
+watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([chat, caseId, version], previous) => {
+  if (previous?.[0] === "new" && sending.value && current.value?.conversation_id === chat) return;
   view.abort();
   view = new AbortController();
   current.value = undefined;
@@ -78,13 +136,20 @@ watch(() => props.chat, (chat, previous) => {
   stopping.value = false;
   historyOpen.value = false;
   notice.value = draft.value = "";
+  picks.value = [];
+  liveCases.value = {};
+  sources.value = {};
+  caseNotices.value = {};
+  preselecting.value = false;
   edit.value = undefined;
   editing.value = false;
   attempt = undefined;
   if (chat !== "new") void refreshChat(chat, view.signal);
+  else if (canReadCases.value) void preselect(caseId, version, view.signal);
 }, { immediate: true });
 
 void refreshHistory();
+watch(canReadCases, allowed => { if (allowed) void refreshCases(); }, { immediate: true });
 
 // A reopened stream may not have detected the previous browser disconnect yet.
 watch([activeMessage, sending, stopping], ([active, busy, cancelling], _, onCleanup) => {
@@ -152,6 +217,10 @@ async function saveEdit() {
           sending.value = stopping.value = editing.value = false;
           edit.value = undefined;
           draft.value = "";
+          picks.value = [];
+          liveCases.value = {};
+          sources.value = {};
+          caseNotices.value = {};
           attempt = undefined;
         }
         await router.replace(link("new"));
@@ -168,12 +237,14 @@ async function saveEdit() {
 
 async function send() {
   const message = draft.value.trim();
-  if (!message || sending.value || activeMessage.value || loading.value || edit.value || (props.chat !== "new" && !current.value)) return;
+  if (!message || sending.value || activeMessage.value || loading.value || preselecting.value || edit.value || (props.chat !== "new" && !current.value)) return;
   const { signal } = view;
   let id: string | undefined;
   notice.value = "";
   sending.value = true;
-  if (attempt?.message !== message) attempt = { turn_id: crypto.randomUUID(), message };
+  const selected = picks.value.slice();
+  if (attempt?.message !== message) attempt = { turn_id: crypto.randomUUID(), message,
+    ...(selected.length ? { cases: selected.map(({ case_id, version }) => ({ case_id, version })) } : {}) };
   const turnId = attempt.turn_id;
   let replyId: string | undefined;
   let entering: ReturnType<typeof router.replace> | undefined;
@@ -191,6 +262,8 @@ async function send() {
           { message_id: replyId, turn_id: turnId, role: "assistant", content: "", status: "streaming" },
         );
         draft.value = "";
+        if (selected.length) liveCases.value[turnId] = selected;
+        picks.value = [];
         if (props.chat === "new") entering = router.replace(link(id)).catch(() => undefined);
         void scrollToTail(signal);
         void refreshHistory();
@@ -199,7 +272,11 @@ async function send() {
         if (!item) return;
         const follow = nearTail();
         if (event.type === "delta") item.content += event.text;
-        else item.status = event.status;
+        else if (event.type === "citation") (sources.value[turnId] ??= []).push(event.citation);
+        else {
+          item.status = event.status;
+          if (event.notices.length) caseNotices.value[turnId] = event.notices;
+        }
         if (follow) void scrollToTail(signal);
       }
     });
@@ -215,6 +292,7 @@ async function send() {
     return;
   }
   draft.value = "";
+  picks.value = [];
   attempt = undefined;
   if (props.chat === "new") {
     const message = notice.value;
@@ -290,6 +368,28 @@ async function send() {
           <h2>{{ item.role === "user" ? "你" : "助教" }}</h2>
           <div v-if="item.role === 'assistant' && item.content" class="chat-reply" v-html="renderReply(item.content)" />
           <p v-else-if="item.content">{{ item.content }}</p>
+          <div v-if="item.role === 'user' && liveCases[item.turn_id]?.length" class="message-cases" aria-label="本条消息引用的案例">
+            <span v-for="source in liveCases[item.turn_id]" :key="source.case_id" class="case-label">{{ versionLabel(source) }}</span>
+          </div>
+          <div v-else-if="item.role === 'user' && (item.referenced_case_ids?.length || item.referenced_cases?.length)"
+               class="message-cases">
+            <span class="chat-quiet">当前资料</span>
+            <RouterLink v-for="source in item.referenced_cases" :key="source.case_id" class="case-label"
+                        :to="sourcePath(source)" target="_blank" rel="noopener">{{ versionLabel(source) }}</RouterLink>
+            <span v-if="(item.referenced_case_ids?.length ?? 0) > (item.referenced_cases?.length ?? 0)"
+                  class="chat-quiet">部分案例无法读取</span>
+          </div>
+          <nav v-if="item.role === 'assistant' && sources[item.turn_id]?.length" class="chat-citations" aria-label="课程依据">
+            <RouterLink v-for="source in sources[item.turn_id]" :key="source.material_id" class="citation"
+                        :to="sourcePath(source, '#' + caseSourceAnchor(source.material_id, source.section))"
+                        target="_blank" rel="noopener">
+              <span>{{ source.locator }}</span>
+              <small>{{ versionLabel(source) }}</small>
+            </RouterLink>
+          </nav>
+          <p v-for="entry in caseNotices[item.turn_id]" :key="entry.case_id" class="chat-quiet case-notice">
+            {{ entry.title }}：{{ noticeText[entry.reason] }}
+          </p>
           <p v-if="item.status === 'streaming'" class="chat-quiet">正在生成…</p>
           <p v-else-if="item.status === 'failed'" class="chat-quiet">回答未完成，可以继续提问。</p>
           <p v-else-if="item.status === 'stopped'" class="chat-quiet">已停止生成。</p>
@@ -301,13 +401,28 @@ async function send() {
           <button v-if="chat !== 'new' && !current" type="button" class="mv-btn"
                   @click="notice = ''; refreshChat(chat, view.signal)">重新加载</button>
         </p>
+        <div v-if="canReadCases" class="case-compose">
+          <select v-if="!caseListFailed" ref="casePicker" aria-label="引用案例" value=""
+                  :disabled="sending || !!activeMessage || preselecting || picks.length >= 3 || !caseOptions.length"
+                  @change="addCase">
+            <option value="" disabled>＋ 引用案例</option>
+            <option v-for="item in caseOptions" :key="item.case_id" :value="item.case_id"
+                    :disabled="picks.some(pick => pick.case_id === item.case_id)">{{ versionLabel(item) }}</option>
+          </select>
+          <button v-else type="button" class="mv-btn" @click="refreshCases">重试加载案例</button>
+          <button v-for="item in picks" :key="item.case_id" class="case-label remove-case"
+                  :aria-label="'移除 ' + versionLabel(item)" type="button" :disabled="sending"
+                  @click="removeCase(item.case_id)">
+            <span>{{ versionLabel(item) }}</span><span aria-hidden="true">×</span>
+          </button>
+        </div>
         <div class="chat-input-row">
           <textarea ref="textarea" v-model="draft" aria-label="问题" placeholder="输入机器视觉课程问题"
                     maxlength="4000" rows="2" :readonly="sending" @keydown.enter="handleEnter" />
           <button v-if="activeMessage" class="mv-btn" type="button" :disabled="stopping" @click="stop">
             {{ stopping ? "停止中…" : "停止生成" }}
           </button>
-          <button v-else class="mv-btn primary" :disabled="sending || loading || !!edit || !draft.trim() || (chat !== 'new' && !current)">
+          <button v-else class="mv-btn primary" :disabled="sending || loading || preselecting || !!edit || !draft.trim() || (chat !== 'new' && !current)">
             {{ sending ? "发送中…" : "发送" }}
           </button>
         </div>
@@ -355,6 +470,19 @@ async function send() {
 .chat-compose { border-top: 1px solid var(--edge); padding: 14px clamp(14px, 4vw, 24px); }
 .chat-alert, .chat-side-error { color: var(--danger); }
 .chat-alert { margin-bottom: 8px; }
+.case-compose, .message-cases { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.case-compose { margin-bottom: 8px; }
+.case-compose select { max-width: 100%; width: 9.5em; min-height: 34px; padding-block: 4px; }
+.message-cases, .chat-citations, .case-notice { margin-top: 8px; }
+.message-cases, .case-compose { font-size: 13px; }
+.case-label { color: var(--accent); background: #f5f8fd; border: 1px solid #d8e5f6; border-radius: 7px; padding: 3px 8px; max-width: 100%; overflow-wrap: anywhere; }
+.remove-case { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; cursor: pointer; }
+.remove-case span:first-child { min-width: 0; text-align: start; }
+.chat-citations { display: grid; gap: 5px; }
+.citation { display: grid; gap: 2px; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 10px; color: var(--accent); text-decoration: none; }
+.citation small, .case-notice { color: var(--muted); font-size: 12px; }
+.citation:hover, .remove-case:hover { background: var(--soft); }
+.citation:focus-visible, .remove-case:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chat-input-row { display: flex; align-items: flex-end; gap: 10px; }
 .chat-input-row textarea { flex: 1; resize: vertical; max-height: 30dvh; }
 .chat-input-row .mv-btn { flex: none; }

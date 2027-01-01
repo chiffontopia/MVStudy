@@ -25,7 +25,7 @@ import {
   type PublishResult,
 } from "./api";
 import CaseEditor from "./CaseEditor.vue";
-import { caseFilters } from "./navigation";
+import { caseFilters, caseSourceAnchor } from "./navigation";
 
 const KIND_LABELS: Record<string, string> = {
   lecture: "讲义",
@@ -75,6 +75,10 @@ const experimentPath = computed(() => ({
   },
 }));
 const listPath = computed(() => ({ name: "cases", query: caseFilters(route.query) }));
+const assistantPath = computed(() => ({
+  name: "assistant",
+  query: { chat: "new", case_id: caseId.value, version: version.value },
+}));
 const versionPath = (targetVersion: number) => ({
   name: "case-detail",
   params: { caseId: caseId.value, version: targetVersion },
@@ -104,11 +108,6 @@ function isLoading(materialId: string): boolean {
 
 function kindLabel(kind: string): string {
   return KIND_LABELS[kind] ?? kind;
-}
-
-/** 锚点用 material_id + 序号，稳定且不含中文，5 号做引用时可以直接用。 */
-function anchorId(materialId: string, index: number): string {
-  return `sec-${materialId}-${index + 1}`;
 }
 
 let context = 0;
@@ -178,6 +177,23 @@ function refresh() {
 }
 
 watch([caseId, version], refresh, { immediate: true });
+
+const targetAnchor = computed(() => {
+  const id = route.hash.slice(1);
+  for (const item of detail.value?.materials ?? []) {
+    const content = contents[item.material_id];
+    if (!content?.available) continue;
+    if (id === caseSourceAnchor(item.material_id, 0)
+        || content.sections?.some((_, index) => id === caseSourceAnchor(item.material_id, index + 1))) return id;
+  }
+  return "";
+});
+watch(targetAnchor, id => {
+  if (!id) return;
+  const target = document.getElementById(id);
+  target?.scrollIntoView({ block: "start" });
+  target?.focus({ preventScroll: true });
+}, { flush: "post" });
 </script>
 
 <template>
@@ -222,6 +238,7 @@ watch([caseId, version], refresh, { immediate: true });
                   type="button" class="mv-btn primary" @click="editing = true">编辑案例</button>
           <RouterLink v-if="detail.version !== detail.current_version" class="mv-btn"
                       :to="versionPath(detail.current_version)">查看最新版</RouterLink>
+          <RouterLink class="mv-btn" :to="assistantPath">问助教</RouterLink>
           <RouterLink class="mv-btn" :to="listPath">返回列表</RouterLink>
         </div>
       </header>
@@ -249,6 +266,8 @@ watch([caseId, version], refresh, { immediate: true });
       <article
         v-for="material in detail.materials"
         :key="material.material_id"
+        :id="caseSourceAnchor(material.material_id, 0)"
+        tabindex="-1"
         class="mv-card card material"
       >
         <header class="material-head">
@@ -290,11 +309,11 @@ watch([caseId, version], refresh, { immediate: true });
             class="section"
             :class="{ intro: section.level === 0 }"
           >
-            <h3 :id="anchorId(material.material_id, index)" class="section-title">
+            <h3 :id="caseSourceAnchor(material.material_id, index + 1)" tabindex="-1" class="section-title">
               {{ section.locator }}
               <a
                 class="anchor"
-                :href="`#${anchorId(material.material_id, index)}`"
+                :href="'#' + caseSourceAnchor(material.material_id, index + 1)"
                 :aria-label="`本节锚点：${section.locator}`"
                 >#</a
               >
@@ -501,6 +520,8 @@ h2 {
   font-size: 12px;
   font-weight: 500;
 }
+.material, .section-title { scroll-margin-top: 80px; }
+.material:target, .section-title:target { outline: 2px solid var(--accent); outline-offset: 3px; }
 .section-title {
   display: flex;
   align-items: baseline;

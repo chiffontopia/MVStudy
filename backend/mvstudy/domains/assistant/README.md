@@ -129,4 +129,15 @@ npm.cmd run build --prefix frontend
 node tests/assistant_stream.playwright.cjs http://127.0.0.1:19136 http://127.0.0.1:19036 <截图目录>
 ```
 
+### 显式案例与课程依据（38）
+
+在案例详情点击「问助教」预选该版本；也可在输入区按条增删最多三个案例。对话重开时只显示通过 C1 重查的「当前资料」，历史引用链接不恢复。
+
+只有部署方另外设置 `ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED=1` 时，才允许把题目匹配到的公开讲义或练习摘录发往已获准的聊天模型。引用链接由服务端从本轮实际读到的章节生成。未获准时保留案例关联，不发送摘录。
+
+```powershell
+python -m pytest -q tests/test_assistant_citations.py
+node tests/assistant_citations.playwright.cjs http://127.0.0.1:19038 <截图目录>
+```
+
 浏览器检查不会调用真实模型；其中 60 秒超时场景使用正式时限。前置环境和 fixture 约定也可用于 46；综合验收需换成对应六步教学的固定上游。

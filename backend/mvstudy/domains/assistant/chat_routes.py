@@ -9,6 +9,7 @@ from time import monotonic
 from flask import Response, current_app, jsonify, request
 from sqlalchemy import func, select
 
+from .case_evidence import collect_case_evidence, current_cases, selected_cases
 from .chat_model import check_teaching_text, configured_chat_model, generate_answer, teaching_input
 from .chat_store import (
     TURN_TIMEOUT, DuplicateTurn, accept_turn, append_delta, expire_turn, finish_turn, owned_conversation,
@@ -39,8 +40,8 @@ def valid_text(value, limit):
 
 def chat_input():
     body = request.get_json(silent=True)
-    if not isinstance(body, dict) or body.keys() - {"conversation_id", "turn_id", "message"}:
-        raise AssistantError("invalid_params", "只可发送问题和会话编号；源码及差异请使用代码评审。")
+    if not isinstance(body, dict) or body.keys() - {"conversation_id", "turn_id", "message", "cases"}:
+        raise AssistantError("invalid_params", "只可发送问题、案例和会话编号；源码及差异请使用代码评审。")
     turn_id, message = body.get("turn_id"), body.get("message")
     conversation_id = body.get("conversation_id")
     if not isinstance(turn_id, str) or not IDENTIFIER.fullmatch(turn_id):
@@ -53,7 +54,7 @@ def chat_input():
         raise AssistantError("invalid_params", "请输入 1～4000 字的课程问题。")
     message = message.strip()
     check_teaching_text(message)
-    return conversation_id, turn_id, message
+    return conversation_id, turn_id, message, selected_cases(body.get("cases", []), IDENTIFIER)
 
 
 def register_chat(api, actor_provider):
@@ -95,9 +96,16 @@ def register_chat(api, actor_provider):
                 session.delete(row)
                 return "", 204
             expire_turn(session, conversation_id)
-            messages = session.scalars(select(Message).where(Message.conversation_id == conversation_id)
-                                       .order_by(Message.seq))
-            return jsonify(**conversation_info(row), messages=[message_info(message) for message in messages])
+            messages = list(session.scalars(select(Message).where(Message.conversation_id == conversation_id)
+                                            .order_by(Message.seq)))
+            current = current_cases(session, actor_provider(),
+                                    (case_id for message in messages for case_id in message.referenced_case_ids))
+            return jsonify(**conversation_info(row), messages=[
+                message_info(message) | ({"referenced_cases": [current[case_id] for case_id in message.referenced_case_ids
+                                                                if case_id in current]}
+                                         if message.referenced_case_ids else {})
+                for message in messages
+            ])
 
     @api.post("/assistant/turns/<turn_id>/stop")
     def stop(turn_id):
@@ -109,13 +117,15 @@ def register_chat(api, actor_provider):
     @api.post("/assistant/chat")
     def chat():
         owner_id = owner()
-        conversation_id, turn_id, question = chat_input()
+        conversation_id, turn_id, question, cases = chat_input()
         factory = current_app.extensions["session_factory"]
+        excerpts_enabled = current_app.config.get("ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED") is True
         deadline = monotonic() + TURN_TIMEOUT
         try:
             conversation_id, message_id, pairs, settings = accept_turn(
                 factory, owner_id, conversation_id, turn_id, question,
                 lambda: configured_chat_model(current_app.config, current_app.testing),
+                cases=cases,
             )
         except DuplicateTurn as error:
             recovery = {"conversation_id": error.conversation_id} if error.conversation_id else {}
@@ -127,16 +137,24 @@ def register_chat(api, actor_provider):
 
         def stream():
             seq = 1
+            citations = []
+            notices = []
             failure = ("chat_failed", "回答未完成，可以继续提问。")
             try:
                 yield event("turn.started", seq)
                 status = turn_status(factory, message_id)
                 if status == "streaming":
+                    inputs = teaching_input(pairs, question)
+                    if cases and excerpts_enabled:
+                        excerpts, citations, notices = collect_case_evidence(factory, owner_id, cases, question)
+                        if excerpts:
+                            inputs.insert(-1, {"role": "user", "content": json.dumps(
+                                {"course_excerpts": excerpts}, ensure_ascii=False)})
                     remaining = deadline - monotonic()
                     if remaining <= 0:
                         raise TimeoutError
                     with asyncio.Runner() as runner:
-                        deltas = generate_answer(settings, teaching_input(pairs, question), remaining)
+                        deltas = generate_answer(settings, inputs, remaining)
                         pending = None
                         try:
                             while status == "streaming":
@@ -173,12 +191,20 @@ def register_chat(api, actor_provider):
             except TimeoutError:
                 failure = ("chat_timeout", "回答超时，可以继续提问。")
                 status = finish_turn(factory, message_id, "failed")
+            except AssistantError as error:
+                failure = (error.code, str(error))
+                status = finish_turn(factory, message_id, "failed")
             except Exception as error:
                 # Provider errors can contain request text, auth headers or URLs.
                 log.warning("聊天生成失败 (%s)", type(error).__name__)
                 status = finish_turn(factory, message_id, "failed")
             if status in {"completed", "stopped"}:
-                yield event("turn.completed", seq + 1, status=status)
+                if status == "completed":
+                    for citation in citations:
+                        seq += 1
+                        yield event("citation", seq, **citation)
+                yield event("turn.completed", seq + 1, status=status,
+                            **({"case_evidence": notices} if status == "completed" and notices else {}))
             else:
                 code, message = failure if status else ("turn_unavailable", "会话已删除。")
                 yield event("turn.failed", seq + 1, code=code, message=message)

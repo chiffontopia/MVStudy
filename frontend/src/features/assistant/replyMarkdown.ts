@@ -4,6 +4,8 @@ import MarkdownIt from "markdown-it";
 
 const markdown = new MarkdownIt({ html: false });
 markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content);
+// Only verified course citation events may create links in a chat answer.
+markdown.renderer.rules.link_open = markdown.renderer.rules.link_close = () => "";
 
 markdown.inline.ruler.before("escape", "math", (state, silent) => {
   if (state.src[state.pos] !== "$" && state.src[state.pos] !== "\\") return false;
