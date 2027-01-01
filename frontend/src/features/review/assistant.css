@@ -4,7 +4,8 @@
 }
 .study-title, .study-health, .study-nav, .study-nav button,
 .study-picker, .study-controls { display: flex; align-items: center; gap: 10px; }
-.study-title { justify-content:space-between; margin-bottom:12px; }
+.study-title { margin-bottom:12px; }
+.study-title h1 { margin-inline-end: auto; }
 .study-assistant :where(.study-health, .study-nav button, .study-action) {
   border: 0; background: none; cursor: pointer; color: var(--muted); font: inherit;
 }
