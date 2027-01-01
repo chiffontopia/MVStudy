@@ -78,7 +78,7 @@ def _unique_object(items):
     return result
 
 
-async def _decide(settings, summary, recent, question, role, aliases, offered, dictionary, outcomes, deadline, draft):
+async def _decide(settings, summary, recent, question, role, aliases, offered, dictionary, outcomes, deadline, draft, run_lesson):
     inputs = decision_input(summary, recent, question, role=role, aliases=aliases)
     metadata = {"available_tools": sorted(offered)}
     if dictionary:
@@ -87,6 +87,8 @@ async def _decide(settings, summary, recent, question, role, aliases, offered, d
         metadata["previous_checks"] = outcomes
     if draft is not None:
         metadata["experiment_draft"] = {key: value for key, value in draft.items() if key != "revision"}
+    if run_lesson:
+        metadata["optional_run_lesson"] = run_lesson
     inputs.insert(1, {"role": "developer", "content": json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))})
     limit = min(12, deadline - monotonic())
     if limit <= 0:
@@ -104,8 +106,10 @@ async def _decide(settings, summary, recent, question, role, aliases, offered, d
             "只按学生指定的范围查，不猜阈值、像素数或输入。不把历史答案当新的测量。"
             if "measure_run" in offered else ""
         )
+        lesson_rules = (" optional_run_lesson 只是旧运行对应的讲义，不是学生指定案例。"
+                        "仅讨论该次运行时可直接用它；新话题按课程词典映射，也可不查。" if run_lesson else "")
         agent = Agent(name="课程助教决策", model=model,
-                      instructions=RULES + (DISCOVERY_RULES if dictionary else "") + experiment_rules + measurement_rules,
+                      instructions=RULES + (DISCOVERY_RULES if dictionary else "") + experiment_rules + measurement_rules + lesson_rules,
                       model_settings=ModelSettings(max_tokens=550, tool_choice="none"))
         result = await Runner.run(agent, inputs, max_turns=1, run_config=RunConfig(tracing_disabled=True))
     return json.loads(result.final_output, object_pairs_hook=_unique_object)
@@ -214,8 +218,8 @@ def _operation(factory, owner_id, tool, selections, question, recommended, evide
                                                       for e in evidence.excerpts)
                 aliases = {case["case_id"]: alias for alias, case in selections}
                 query = question
-                if run_scope and run_scope.case_id in aliases:
-                    query += " " + COURSE_HINTS.get(run_scope.case_id, "")
+                if run_scope and run_scope.case and run_scope.case["case_id"] in aliases:
+                    query += " " + COURSE_HINTS.get(run_scope.case["case_id"], "")
                 data = collect_case_evidence(session, actor, cases, query, recommended=recommended,
                                              remaining=remaining, offset=len(evidence.excerpts), aliases=aliases)
                 excerpts, _, notices = data
@@ -275,7 +279,8 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
         return
     if not (dictionary or cases or run_scope):
         return
-    aliases = _aliases(cases)
+    optional_lesson = not cases and run_scope and run_scope.case
+    aliases = _aliases(cases or ([optional_lesson] if optional_lesson else []))
     offered = set()
     if excerpts_enabled:
         offered.add("read_course")
@@ -301,7 +306,8 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                 try:
                     resources = [*aliases, *(["run_1"] if run_scope else [])]
                     data = await _decide(settings, summary, recent, question, role, resources, offered,
-                                         dictionary, outcomes, deadline, (draft or {}) if algorithms_enabled and slot == 0 else None)
+                                         dictionary, outcomes, deadline, (draft or {}) if algorithms_enabled and slot == 0 else None,
+                                         "case_1" if optional_lesson and slot == 0 else None)
                 except (json.JSONDecodeError, InvalidDecision):
                     evidence.issues.add("decision_rejected")
                     return

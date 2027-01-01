@@ -156,10 +156,8 @@ def register_chat(api, actor_provider):
                 scope = draft_scope(factory, owner_id, draft, deadline)
             except (CatalogError, RunError) as error:
                 raise AssistantError(error.code, str(error), error.status) from error
-        run_scope, run_case = run_evidence_scope(factory, owner_id, current_app.config["JWT_SECRET"], conversation_id,
-                                                 target, measurements_enabled and not direct_draft, deadline)
-        if not teaching_cases and run_case:
-            teaching_cases = [run_case]
+        run_scope = run_evidence_scope(factory, owner_id, current_app.config["JWT_SECRET"], conversation_id,
+                                       target, measurements_enabled and not direct_draft, deadline)
         try:
             conversation_id, message_id, context, settings = accept_turn(
                 factory, owner_id, conversation_id, turn_id, question,

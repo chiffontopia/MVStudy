@@ -37,7 +37,7 @@ class RunEvidenceScope:
     conversation_id: str
     secret: str
     target: dict | None  # None with an advertised scope means the student must choose a card.
-    case_id: str | None = None
+    case: dict | None = None
 
 
 def target_input(target):
@@ -127,7 +127,7 @@ def resolve_run(session, actor, secret, conversation_id, target):
 
 def run_evidence_scope(factory, owner, secret, conversation_id, target, enabled, deadline):
     if not (conversation_id and (target or enabled)):
-        return None, None
+        return None
     try:
         with factory() as session:
             limit_wait(session, deadline)
@@ -136,28 +136,28 @@ def run_evidence_scope(factory, owner, secret, conversation_id, target, enabled,
             implicit = target is None
             if target is None:
                 if not actor or "case.read" not in actor["permissions"]:
-                    return None, None
+                    return None
                 links = list(islice(linked_runs(session, conversation_id), 2))
                 if not links:
-                    return None, None
+                    return None
                 if len(links) != 1:
-                    return RunEvidenceScope(conversation_id, secret, None), None
+                    return RunEvidenceScope(conversation_id, secret, None)
                 target = {"run_id": links[0].run_id}
             try:
                 run, _ = resolve_run(session, actor, secret, conversation_id, target)
             except (CatalogError, RunError) as error:
                 if implicit and error.status in {401, 403, 404}:
-                    return None, None
+                    return None
                 raise
     except (CatalogError, RunError) as error:
         raise AssistantError(error.code, str(error), error.status) from error
     except DBAPIError:
         raise unavailable() from None
     if not enabled:
-        return None, None
+        return None
     source = run["source"]
     case = {key: source[key] for key in ("case_id", "version")}
-    return RunEvidenceScope(conversation_id, secret, target, case["case_id"]), case
+    return RunEvidenceScope(conversation_id, secret, target, case)
 
 
 def outbound_measurement(item):

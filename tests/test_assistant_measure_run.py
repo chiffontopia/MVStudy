@@ -261,6 +261,23 @@ def test_rechecks_association_and_files_and_recovers_only_from_genuine_expired_r
     assert request().status_code == 403
 
 
+def test_existing_run_is_optional_evidence_and_does_not_lock_new_questions_to_its_case(discovery, app):
+    client, student, _, server = discovery
+    app.config["ASSISTANT_CHAT_MEASUREMENTS_ENABLED"] = True
+    assert run_forever(once=True) == 0
+    grant(client, login(client, "a01"), "case.read", "run.create")
+    selected, _ = run_case(client, student, "cv-11-canny", {"low": 50, "high": 150})
+    server.mapping = {"kind": "learn", "primary": "morphological_opening", "related": []}
+    events = send(client, student, [], "怎样去掉孤点保留主体？", **selected)
+    cite, = [event for name, event in events if name == "citation"]
+    assert (cite["case_id"], cite["locator"], cite["recommendation"]) == (
+        "cv-08-morphology", "两种操作顺序", "primary",
+    )
+    assert "course_dictionary" in inputs(server.calls[0])
+    assert not any(name == "artifact.created" or event.get("tool") == "measure_run" for name, event in events)
+    assert "run_measurements" not in inputs(server.calls[-1])
+
+
 def test_failed_runs_have_no_metrics_and_other_courses_only_report_pixel_dimensions(classroom, app):
     client, student, _ = classroom
     original = png(3, 2, [50, 100, 150, 180, 200, 255])

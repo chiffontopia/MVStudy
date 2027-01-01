@@ -56,7 +56,7 @@ const charts = computed(() => Object.entries(props.result.histograms).map(([sour
       <figcaption>{{ title }}</figcaption>
       <div class="histogram-grid">
         <div class="y-axis"><span>{{ number.format(max) }}</span><span>0</span></div>
-        <svg viewBox="0 0 256 70" preserveAspectRatio="none" role="img" :aria-label="title + '，横轴灰度 0 到 255，纵轴像素数 0 到 ' + max">
+        <svg viewBox="-4 0 264 70" preserveAspectRatio="none" role="img" :aria-label="title + '，横轴灰度 0 到 255，纵轴像素数 0 到 ' + max">
           <path d="M0 35H256M64 0V70M128 0V70M192 0V70" class="grid-lines" />
           <path :d="path" class="histogram-bars" />
         </svg>
@@ -84,7 +84,7 @@ dd { margin: 2px 0; font-size: 16px; font-weight: 650; font-variant-numeric: tab
 .histogram-grid svg { display: block; width: 100%; height: 78px; border-bottom: 1px solid #8298a7; border-left: 1px solid #8298a7; background: #f2f7fa; }
 .grid-lines { stroke: #dae6ed; fill: none; stroke-width: 1; }
 .histogram-bars { stroke: #126277; fill: none; stroke-width: 1; }
-.x-axis { grid-column: 2; display: flex; justify-content: space-between; }
+.x-axis { grid-column: 2; display: flex; justify-content: space-between; padding-inline: 4px; }
 .y-axis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; }
 details ul { max-height: 126px; overflow: auto; margin: 4px 0 0; padding-left: 20px; }
 </style>
