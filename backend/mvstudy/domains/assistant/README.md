@@ -99,9 +99,9 @@ $env:PYTHONPATH = "backend"
 
 固定模型回归通过 G1 和真实 SDK Runner，覆盖矛盾批次零调用、重复选择只提交一次、模型捏造对象、源码/脚本零外发、普通教学问题、超时取消和逐请求身份。
 
-## G2/G3 私有聊天（35）
+## G2/G3 私有聊天（35–36）
 
-登录后访问 `/assistant?chat=new`。不填案例即可首发；受理后会话、问题和待回答占位一并入库。刷新、重登可从历史找回，支持改名及确认删除。首版一次发送正文与终态；生成超时为 60 秒，进程中断后读会话或续发时回收逾期占位。无参数入口和原工具深链仍使用 G1。
+登录后访问 `/assistant?chat=new`。不填案例即可首发；受理后会话、问题和待回答占位一并入库。每段正文先保存再推送；停止和断开只结束本轮，刷新、重登可从历史找回已保存的部分。生成总时限为 60 秒，进程中断后读会话或续发时回收逾期占位。聊天流通过带 Bearer 的 POST 读取，不经 URL 传令牌；断流不会自动重发。原工具深链仍使用 G1。
 
 聊天外发独立于 G1，默认关闭。仅对批准外发的课程文本，由部署方显式设置 `ASSISTANT_CHAT_ENABLED=1`、`ASSISTANT_CHAT_API_ENDPOINT`（获准的 Chat Completions 基址）、`ASSISTANT_CHAT_API_KEY`、`ASSISTANT_CHAT_MODEL`。每轮至多请求一次，最多生成 1,200 token；只传当前课程问题和经检查的近期完整问答，不带账号或会话标识、附件、课程工具或追踪数据。现有 Compose 的 API 网络仍为 internal；实网准入属于 34/47，未获准时保持关闭。
 
@@ -118,3 +118,15 @@ npm.cmd run build --prefix frontend
 ```
 
 前端测试工具需要 Node 22.22.2+（22 系列）或 Node 24.15+（24 系列）。测试通过已登录路由、Vue 可见交互和本机模型替身验证；替身只能由测试宿主注入，不会在正式环境兜底。
+
+### 实际代理与浏览器复测
+
+使用隔离的 PostgreSQL 16 数据库和文件目录，升级至 head、写入开发种子后，只在本地启动 [OpenAI 兼容流式夹具](../../../../tests/assistant_stream_fixture.py)。夹具和 API 在同一网络命名空间内（夹具只监听 `127.0.0.1:19436`）；仅此 QA API 设置 `ASSISTANT_CHAT_ENABLED=1`、`ASSISTANT_CHAT_MODEL=local-fixture`、`ASSISTANT_CHAT_API_KEY=fixture-only` 和 `ASSISTANT_CHAT_API_ENDPOINT=http://127.0.0.1:19436/v1`。沿用 Gunicorn（4 threads、90 秒 worker timeout）及实际 [Nginx 配置](../../../../deploy/nginx.conf)；代理网络中的 API 别名为 `api:8000`，浏览器使用代理上的已构建前端。直连 API、代理端口都只发布到回环地址。
+
+设置 `QA_STUDENT` 为隔离种子账号 `s01` 的密码，`PLAYWRIGHT_MODULE` 可指向已有 Playwright 安装；默认调用 Edge，可用 `PLAYWRIGHT_CHANNEL` 指定已安装频道。给出本地 API、实际代理和截图目录：
+
+```powershell
+node tests/assistant_stream.playwright.cjs http://127.0.0.1:19136 http://127.0.0.1:19036 <截图目录>
+```
+
+浏览器检查不会调用真实模型；其中 60 秒超时场景使用正式时限。前置环境和 fixture 约定也可用于 46；综合验收需换成对应六步教学的固定上游。

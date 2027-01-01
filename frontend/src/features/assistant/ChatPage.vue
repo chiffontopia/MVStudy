@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, streamTurn, type Conversation, type Transcript } from "./api";
+import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, type Conversation, type Transcript } from "./api";
+import { renderReply } from "./replyMarkdown";
 
 const props = defineProps<{ chat: string }>();
 const router = useRouter();
@@ -10,6 +11,7 @@ const current = ref<Transcript>();
 const draft = ref("");
 const loading = ref(false);
 const sending = ref(false);
+const stopping = ref(false);
 const historyOpen = ref(false);
 const historyError = ref("");
 const notice = ref("");
@@ -19,6 +21,7 @@ const titleInput = ref<HTMLInputElement>();
 const editing = ref(false);
 const messageArea = ref<HTMLElement>();
 const textarea = ref<HTMLTextAreaElement>();
+const activeMessage = computed(() => current.value?.messages.find(item => item.status === "streaming"));
 const owner = new AbortController();
 let view = new AbortController();
 let historyVersion = 0;
@@ -39,28 +42,40 @@ async function refreshHistory() {
   }
 }
 
-async function refreshChat(chat: string, signal: AbortSignal) {
-  loading.value = true;
+function nearTail() {
+  const area = messageArea.value;
+  return !area || area.scrollHeight - area.scrollTop - area.clientHeight < 48;
+}
+
+async function scrollToTail(signal: AbortSignal) {
+  await nextTick();
+  if (!signal.aborted && messageArea.value) messageArea.value.scrollTop = messageArea.value.scrollHeight;
+}
+
+async function refreshChat(chat: string, signal: AbortSignal, quiet = false) {
+  if (!quiet) loading.value = true;
   try {
     const result = await getConversation(chat, signal);
     if (!signal.aborted) {
+      const follow = !current.value || nearTail();
       current.value = result;
-      await nextTick();
-      if (!signal.aborted && messageArea.value) messageArea.value.scrollTop = messageArea.value.scrollHeight;
+      if (follow) await scrollToTail(signal);
     }
   } catch (error) {
     if (!signal.aborted) notice.value = failure(error);
   } finally {
-    if (!signal.aborted) loading.value = false;
+    if (!signal.aborted && !quiet) loading.value = false;
   }
 }
 
-watch(() => props.chat, (chat) => {
+watch(() => props.chat, (chat, previous) => {
+  if (previous === "new" && sending.value && current.value?.conversation_id === chat) return;
   view.abort();
   view = new AbortController();
   current.value = undefined;
   loading.value = false;
   sending.value = false;
+  stopping.value = false;
   historyOpen.value = false;
   notice.value = draft.value = "";
   edit.value = undefined;
@@ -70,6 +85,40 @@ watch(() => props.chat, (chat) => {
 }, { immediate: true });
 
 void refreshHistory();
+
+// A reopened stream may not have detected the previous browser disconnect yet.
+watch([activeMessage, sending, stopping], ([active, busy, cancelling], _, onCleanup) => {
+  if (!active || busy || cancelling || !current.value) return;
+  const id = current.value.conversation_id;
+  const poll = new AbortController();
+  const signal = AbortSignal.any([view.signal, poll.signal]);
+  const timer = window.setTimeout(async () => {
+    if (!signal.aborted) await refreshChat(id, signal, true);
+  }, 1500);
+  onCleanup(() => { window.clearTimeout(timer); poll.abort(); });
+});
+
+async function stop() {
+  const active = activeMessage.value;
+  const saved = current.value;
+  const { signal } = view;
+  if (!active || !saved || stopping.value) return;
+  stopping.value = true;
+  try {
+    await stopTurn(active.turn_id, signal);
+    if (!signal.aborted && !sending.value) await refreshChat(saved.conversation_id, signal, true);
+  } catch (error) {
+    if (!signal.aborted) notice.value = failure(error);
+  } finally {
+    if (!signal.aborted) stopping.value = false;
+  }
+}
+
+function handleEnter(event: KeyboardEvent) {
+  if (event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  void send();
+}
 
 async function openRename() {
   const saved = current.value;
@@ -90,11 +139,21 @@ async function saveEdit() {
   try {
     if (operation === "rename") {
       const updated = await renameConversation(saved.conversation_id, title.value.trim(), signal);
-      if (!signal.aborted) current.value = { ...saved, ...updated };
+      if (!signal.aborted && current.value) current.value = { ...current.value, ...updated };
     } else {
       await deleteConversation(saved.conversation_id, signal);
       if (!signal.aborted) {
+        view.abort();
         items.value = items.value.filter(item => item.conversation_id !== saved.conversation_id);
+        current.value = undefined;
+        // A first turn may still be on the new route while it is rendering.
+        if (props.chat === "new") {
+          view = new AbortController();
+          sending.value = stopping.value = editing.value = false;
+          edit.value = undefined;
+          draft.value = "";
+          attempt = undefined;
+        }
         await router.replace(link("new"));
       }
     }
@@ -109,37 +168,67 @@ async function saveEdit() {
 
 async function send() {
   const message = draft.value.trim();
-  if (!message || sending.value || edit.value || (props.chat !== "new" && !current.value)) return;
+  if (!message || sending.value || activeMessage.value || loading.value || edit.value || (props.chat !== "new" && !current.value)) return;
   const { signal } = view;
   let id: string | undefined;
   notice.value = "";
   sending.value = true;
   if (attempt?.message !== message) attempt = { turn_id: crypto.randomUUID(), message };
+  const turnId = attempt.turn_id;
+  let replyId: string | undefined;
+  let entering: ReturnType<typeof router.replace> | undefined;
   try {
     await streamTurn({
       ...attempt, ...(props.chat === "new" ? {} : { conversation_id: props.chat }),
-    }, signal, started => { id = started; });
+    }, signal, event => {
+      if (signal.aborted) return;
+      if (event.type === "started") {
+        id = event.conversation;
+        replyId = event.messageId;
+        current.value ??= { conversation_id: id, title: message.replace(/\s+/g, " ").slice(0, 120), updated_at: "", messages: [] };
+        current.value.messages.push(
+          { message_id: turnId, turn_id: turnId, role: "user", content: message, status: "completed" },
+          { message_id: replyId, turn_id: turnId, role: "assistant", content: "", status: "streaming" },
+        );
+        draft.value = "";
+        if (props.chat === "new") entering = router.replace(link(id)).catch(() => undefined);
+        void scrollToTail(signal);
+        void refreshHistory();
+      } else {
+        const item = current.value?.messages.find(item => item.message_id === replyId);
+        if (!item) return;
+        const follow = nearTail();
+        if (event.type === "delta") item.content += event.text;
+        else item.status = event.status;
+        if (follow) void scrollToTail(signal);
+      }
+    });
   } catch (error) {
     if (signal.aborted) return;
     notice.value = failure(error);
     if (error instanceof ChatError) id ??= error.conversation;
-  } finally {
-    if (!signal.aborted) sending.value = false;
   }
-  if (signal.aborted || !id) return;
+  if (entering) await entering;
+  if (signal.aborted) return;
+  if (!id) {
+    sending.value = false;
+    return;
+  }
   draft.value = "";
   attempt = undefined;
   if (props.chat === "new") {
     const message = notice.value;
+    sending.value = false;
     await router.replace(link(id));
     // The route watcher clears old messages; retain an error from the just-accepted turn.
     if (!owner.signal.aborted && props.chat === id) notice.value = message;
   } else {
     await refreshChat(id, signal);
+    if (!signal.aborted) sending.value = false;
   }
-  if (!owner.signal.aborted) {
+  if (!owner.signal.aborted && props.chat === id) {
     await refreshHistory();
-    textarea.value?.focus();
+    if (!owner.signal.aborted && props.chat === id) textarea.value?.focus();
   }
 }
 </script>
@@ -175,7 +264,7 @@ async function send() {
         <h1>{{ current?.title ?? "智能助教" }}</h1>
         <div v-if="current && !edit" class="chat-header-actions">
           <button class="mv-btn" type="button" :disabled="sending" @click="openRename">改名</button>
-          <button class="mv-btn" type="button" :disabled="sending" @click="edit = 'delete'">删除</button>
+          <button class="mv-btn" type="button" @click="edit = 'delete'">删除</button>
         </div>
         <form v-if="edit === 'rename'" class="chat-edit" aria-label="会话改名" @submit.prevent="saveEdit">
           <input ref="titleInput" v-model="title" aria-label="会话标题" maxlength="120" required>
@@ -189,29 +278,37 @@ async function send() {
         </div>
       </header>
       <div ref="messageArea" class="chat-transcript" role="log" aria-label="对话消息" :aria-busy="loading">
-        <div v-if="chat === 'new'" class="chat-welcome">
+        <div v-if="chat === 'new' && !current" class="chat-welcome">
           <svg viewBox="0 0 48 48" width="48" height="48" fill="none" aria-hidden="true">
             <rect x="1" y="1" width="46" height="46" rx="15" fill="var(--soft)"/>
             <path d="M14 16h20v14H22l-5 4v-4h-3zM19 21h10m-10 4h7" stroke="var(--accent)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
           <h2>向助教提问</h2>
         </div>
-        <p v-else-if="loading" class="chat-quiet">正在加载…</p>
+        <p v-else-if="loading && !current" class="chat-quiet">正在加载…</p>
         <article v-for="item in current?.messages" :key="item.message_id" class="chat-message" :class="item.role">
           <h2>{{ item.role === "user" ? "你" : "助教" }}</h2>
-          <p v-if="item.content">{{ item.content }}</p>
+          <div v-if="item.role === 'assistant' && item.content" class="chat-reply" v-html="renderReply(item.content)" />
+          <p v-else-if="item.content">{{ item.content }}</p>
           <p v-if="item.status === 'streaming'" class="chat-quiet">正在生成…</p>
           <p v-else-if="item.status === 'failed'" class="chat-quiet">回答未完成，可以继续提问。</p>
           <p v-else-if="item.status === 'stopped'" class="chat-quiet">已停止生成。</p>
         </article>
       </div>
       <form class="chat-compose" @submit.prevent="send">
-        <p v-if="notice" role="alert" class="chat-alert">{{ notice }}</p>
+        <p v-if="notice" role="alert" class="chat-alert">
+          {{ notice }}
+          <button v-if="chat !== 'new' && !current" type="button" class="mv-btn"
+                  @click="notice = ''; refreshChat(chat, view.signal)">重新加载</button>
+        </p>
         <div class="chat-input-row">
           <textarea ref="textarea" v-model="draft" aria-label="问题" placeholder="输入机器视觉课程问题"
-                    maxlength="4000" rows="2" :readonly="sending" @keydown.ctrl.enter.prevent="send" />
-          <button class="mv-btn primary" :disabled="sending || !!edit || !draft.trim() || (chat !== 'new' && !current)">
-            {{ sending ? "回答中…" : "发送" }}
+                    maxlength="4000" rows="2" :readonly="sending" @keydown.enter="handleEnter" />
+          <button v-if="activeMessage" class="mv-btn" type="button" :disabled="stopping" @click="stop">
+            {{ stopping ? "停止中…" : "停止生成" }}
+          </button>
+          <button v-else class="mv-btn primary" :disabled="sending || loading || !!edit || !draft.trim() || (chat !== 'new' && !current)">
+            {{ sending ? "发送中…" : "发送" }}
           </button>
         </div>
       </form>
@@ -220,7 +317,7 @@ async function send() {
 </template>
 
 <style scoped>
-.chat-shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 16px; min-height: min(650px, 90dvh); }
+.chat-shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 16px; height: max(360px, calc(100dvh - 69px)); padding-block: 22px; }
 .chat-history, .chat-main { background: white; border: 1px solid var(--edge); border-radius: 14px; min-width: 0; }
 .chat-history { padding: 18px 14px; }
 .history-header, .chat-header { display: flex; align-items: center; gap: 12px; }
@@ -231,31 +328,41 @@ async function send() {
 .chat-list a { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 8px 10px; border-radius: 7px; color: var(--ink); text-decoration: none; }
 .chat-list a:hover, .chat-list a.selected { background: var(--soft); color: var(--accent); }
 .chat-history .chat-quiet, .chat-side-error { padding: 13px 3px 0; font-size: 14px; }
-.chat-main { display: grid; grid-template-rows: auto minmax(280px, 1fr) auto; overflow: hidden; }
+.chat-main { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
 .chat-header { border-bottom: 1px solid var(--edge); padding: 15px 22px; flex-wrap: wrap; }
-.chat-header h1 { font-size: 19px; overflow-wrap: anywhere; }
+.chat-header h1 { font-size: 19px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-header-actions, .chat-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .chat-header-actions { margin-left: auto; }
 .chat-header-actions .mv-btn { min-height: 34px; padding: 5px 12px; }
 .chat-edit { flex-basis: 100%; }
 .chat-edit input { flex: 1; }
 .chat-edit .danger { color: var(--danger); border-color: #e5bcb9; }
-.chat-transcript { display: flex; flex-direction: column; overflow: auto; max-height: 58dvh; padding: 24px clamp(16px, 4vw, 38px); gap: 22px; }
+.chat-transcript { display: flex; flex-direction: column; overflow: auto; padding: 24px clamp(16px, 4vw, 38px); gap: 22px; }
 .chat-welcome { margin: auto; text-align: center; }
 .chat-welcome h2 { margin-top: 9px; font-size: 21px; }
 .chat-message { max-width: 88%; align-self: flex-start; }
 .chat-message.user { align-self: flex-end; background: var(--soft); border-radius: 14px 14px 4px 14px; padding: 10px 15px; }
 .chat-message h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
 .chat-message p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-reply { overflow-wrap: anywhere; }
+.chat-reply :deep(:is(p, ul, ol, pre, blockquote, table, .katex-display) + *) { margin-top: .65em; }
+.chat-reply :deep(ul), .chat-reply :deep(ol) { padding-left: 1.45em; margin-block: .5em; }
+.chat-reply :deep(pre) { overflow: auto; margin-bottom: 0; padding: 10px 12px; color: var(--ink); background: #f4f7fb; border: 1px solid var(--edge); border-radius: 8px; }
+.chat-reply :deep(code) { font-family: Consolas, ui-monospace, monospace; }
+.chat-reply :deep(.katex) { display: inline-block; max-width: 100%; overflow: auto hidden; vertical-align: middle; padding-block: .14em; }
+.chat-reply :deep(.katex-display) { overflow: auto hidden; }
 .chat-quiet { color: var(--muted); }
 .chat-compose { border-top: 1px solid var(--edge); padding: 14px clamp(14px, 4vw, 24px); }
 .chat-alert, .chat-side-error { color: var(--danger); }
 .chat-alert { margin-bottom: 8px; }
 .chat-input-row { display: flex; align-items: flex-end; gap: 10px; }
 .chat-input-row textarea { flex: 1; resize: vertical; max-height: 30dvh; }
+.chat-input-row .mv-btn { flex: none; }
 .narrow { display: none; }
 @media (max-width: 680px) {
-  .chat-shell { grid-template-columns: minmax(0, 1fr); }
+  .chat-shell { grid-template-columns: minmax(0, 1fr); height: max(340px, calc(100dvh - 94px)); padding-block: 12px; }
+  .chat-message { max-width: 100%; }
+  .chat-header { padding-inline: 14px; gap: 7px; }
   .chat-shell:not(.history-open) .chat-history, .chat-shell.history-open .chat-main { display: none; }
   .narrow { display: inline-flex; }
 }

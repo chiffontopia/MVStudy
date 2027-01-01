@@ -10,7 +10,10 @@ from flask import Response, current_app, jsonify, request
 from sqlalchemy import func, select
 
 from .chat_model import check_teaching_text, configured_chat_model, generate_answer, teaching_input
-from .chat_store import TURN_TIMEOUT, DuplicateTurn, accept_turn, expire_turn, finish_turn, is_streaming, owned_conversation
+from .chat_store import (
+    TURN_TIMEOUT, DuplicateTurn, accept_turn, append_delta, expire_turn, finish_turn, owned_conversation,
+    stop_turn, turn_status,
+)
 from .models import Conversation, Message
 from .turns import AssistantError
 
@@ -62,7 +65,7 @@ def register_chat(api, actor_provider):
 
     @api.after_request
     def private_response(response):
-        if request.endpoint in {"assistant.conversations", "assistant.conversation", "assistant.chat"}:
+        if request.endpoint in {"assistant.conversations", "assistant.conversation", "assistant.chat", "assistant.stop"}:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -96,6 +99,13 @@ def register_chat(api, actor_provider):
                                        .order_by(Message.seq))
             return jsonify(**conversation_info(row), messages=[message_info(message) for message in messages])
 
+    @api.post("/assistant/turns/<turn_id>/stop")
+    def stop(turn_id):
+        owner_id = owner()
+        if not IDENTIFIER.fullmatch(turn_id):
+            raise AssistantError("not_found", "回合不存在。", 404)
+        return jsonify(stop_turn(current_app.extensions["session_factory"], owner_id, turn_id))
+
     @api.post("/assistant/chat")
     def chat():
         owner_id = owner()
@@ -116,26 +126,68 @@ def register_chat(api, actor_provider):
             return f"event: {name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
         def stream():
+            seq = 1
+            failure = ("chat_failed", "回答未完成，可以继续提问。")
             try:
-                yield event("turn.started", 1)
+                yield event("turn.started", seq)
+                status = turn_status(factory, message_id)
+                if status == "streaming":
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    with asyncio.Runner() as runner:
+                        deltas = generate_answer(settings, teaching_input(pairs, question), remaining)
+                        pending = None
+                        try:
+                            while status == "streaming":
+                                if pending is None:
+                                    pending = runner.get_loop().create_task(anext(deltas))
+                                remaining = deadline - monotonic()
+                                if remaining <= 0:
+                                    raise TimeoutError
+                                ready, _ = runner.run(asyncio.wait({pending}, timeout=min(1, remaining)))
+                                if not ready:
+                                    status = turn_status(factory, message_id)
+                                    if status == "streaming":
+                                        yield ": keep-alive\n\n"
+                                    continue
+                                try:
+                                    delta = pending.result()
+                                except StopAsyncIteration:
+                                    status = finish_turn(factory, message_id, "completed" if monotonic() < deadline else "failed")
+                                    break
+                                finally:
+                                    pending = None
+                                if monotonic() >= deadline:
+                                    raise TimeoutError
+                                if not append_delta(factory, message_id, delta):
+                                    status = turn_status(factory, message_id)
+                                    break
+                                seq += 1
+                                yield event("message.delta", seq, text=delta)
+                        finally:
+                            runner.run(close_deltas(deltas, pending))
             except GeneratorExit:
                 finish_turn(factory, message_id, "stopped")
                 raise
-            if not is_streaming(factory, message_id):
-                yield event("turn.failed", 2, code="turn_unavailable", message="会话或回合已结束。")
-                return
-            try:
-                answer = asyncio.run(generate_answer(settings, teaching_input(pairs, question), deadline - monotonic()))
+            except TimeoutError:
+                failure = ("chat_timeout", "回答超时，可以继续提问。")
+                status = finish_turn(factory, message_id, "failed")
             except Exception as error:
                 # Provider errors can contain request text, auth headers or URLs.
                 log.warning("聊天生成失败 (%s)", type(error).__name__)
-                finish_turn(factory, message_id, "failed")
-                yield event("turn.failed", 2, code="chat_failed", message="回答未完成，请重新提问。")
-                return
-            if finish_turn(factory, message_id, "completed", answer):
-                yield event("message.delta", 2, text=answer)
-                yield event("turn.completed", 3, status="completed")
+                status = finish_turn(factory, message_id, "failed")
+            if status in {"completed", "stopped"}:
+                yield event("turn.completed", seq + 1, status=status)
             else:
-                yield event("turn.failed", 2, code="turn_unavailable", message="无法保存回答，请从会话重试。")
+                code, message = failure if status else ("turn_unavailable", "会话已删除。")
+                yield event("turn.failed", seq + 1, code=code, message=message)
 
         return Response(stream(), mimetype="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+
+async def close_deltas(deltas, pending):
+    if pending is not None:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+    await deltas.aclose()
