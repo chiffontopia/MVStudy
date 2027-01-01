@@ -3,10 +3,13 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ApiError, caseSourceAnchor, listCases, readCase } from "../cases";
 import { currentActor } from "../platform";
-import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, toolLabels, toolStatuses, type ToolProgress, type CaseReference, type CaseSelection, type Citation, type ChatInput, type Conversation, type EvidenceNotice, type Transcript } from "./api";
+import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, toolLabels, toolStatuses, type ToolProgress, type CaseReference, type CaseSelection, type Citation, type ChatInput, type Conversation, type EvidenceNotice, type Message, type RunSelection, type Transcript } from "./api";
 import ExperimentDraftCard from "./ExperimentDraftCard.vue";
 import ExperimentDraftPanel from "./ExperimentDraftPanel.vue";
-import { useExperimentDraft } from "./experimentDraft";
+import ExperimentRunCard from "./ExperimentRunCard.vue";
+import RunConfirmation from "./RunConfirmation.vue";
+import { confirmationCandidate, useExperimentDraft, type Draft } from "./experimentDraft";
+import { useRunActions } from "./runActions";
 import { renderReply } from "./replyMarkdown";
 
 const props = defineProps<{ chat: string }>();
@@ -38,6 +41,9 @@ const canReadCases = computed(() => currentActor.value?.permissions.includes("ca
 const canRun = computed(() => !!currentActor.value?.permissions.includes("run.create") && !!canReadCases.value);
 const experiments = useExperimentDraft();
 const { drafts: experimentCards, active: activeExperiment, panel: experimentPanel, panelKey: experimentPanelKey } = experiments;
+const runActions = useRunActions();
+const { pending: runPending, busy: runBusy, errors: runErrors } = runActions;
+const confirmation = ref<{ draft: Draft; selection: RunSelection; revision: number }>();
 const liveCases = ref<Record<string, CaseReference[]>>({});
 const sources = ref<Record<string, Citation[]>>({});
 const caseNotices = ref<Record<string, EvidenceNotice[]>>({});
@@ -69,6 +75,36 @@ function progressLabels(turnId: string, streaming: boolean) {
   }
   return [...groups.values()].map(({ label, status, count }) =>
     label + " · " + (count > 1 ? count + " 项" : "") + status);
+}
+
+function runLink(item: Message) {
+  return canReadCases.value ? runActions.link(item, !experimentCards.value[item.message_id]) : undefined;
+}
+
+function candidate(item: Draft) {
+  if (!current.value || sending.value || activeMessage.value || runBusy.value[item.messageId]) return;
+  return confirmationCandidate(item, current.value.conversation_id, canRun.value);
+}
+
+function reviewRun(item: Draft) {
+  const selection = candidate(item);
+  if (selection) confirmation.value = { draft: item, selection, revision: item.revision };
+}
+
+async function confirmRun() {
+  const selected = confirmation.value;
+  if (!selected || runBusy.value[selected.draft.messageId]) return;
+  const signal = view.signal;
+  if (!candidate(selected.draft) || selected.draft.revision !== selected.revision) {
+    confirmation.value = undefined;
+    notice.value = "方案已更新，请重新核对。";
+    return;
+  }
+  await runActions.start(selected.selection, signal);
+  if (signal.aborted) return;
+  confirmation.value = undefined;
+  const message = current.value?.messages.find(item => item.message_id === selected.draft.messageId);
+  if (message && runLink(message)) experimentPanelKey.value = "";
 }
 
 async function refreshCases() {
@@ -190,6 +226,7 @@ watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([c
   sources.value = {};
   caseNotices.value = {};
   toolProgress.value = {};
+  confirmation.value = undefined;
   experiments.reset();
   preselecting.value = false;
   edit.value = undefined;
@@ -200,7 +237,10 @@ watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([c
 }, { immediate: true });
 
 void refreshHistory();
-watch(canReadCases, allowed => { if (allowed) void refreshCases(); }, { immediate: true });
+watch(canReadCases, allowed => {
+  if (allowed) void refreshCases();
+  else runActions.forget();
+}, { immediate: true });
 
 // A reopened stream may not have detected the previous browser disconnect yet.
 watch([activeMessage, sending, stopping], ([active, busy, cancelling], _, onCleanup) => {
@@ -288,7 +328,7 @@ async function saveEdit() {
   }
 }
 
-async function send(prepare?: CaseReference) {
+async function send(prepare?: CaseReference, copy?: Draft) {
   const message = prepare ? "准备实验" : draft.value.trim();
   if (!message || sending.value || activeMessage.value || loading.value || preselecting.value || edit.value || (props.chat !== "new" && !current.value)) return;
   const { signal } = view;
@@ -346,7 +386,13 @@ async function send(prepare?: CaseReference) {
         }
         else if (event.type === "citation") (sources.value[turnId] ??= []).push(event.citation);
         else if (event.type === "draft") {
-          experiments.receive(event.proposal, item.message_id, origin, (prepare ?? inferred)?.title);
+          const previous = origin && current.value?.messages.find(message => message.message_id === origin.messageId);
+          if (copy && "case" in event.proposal) experiments.fork(item.message_id, copy);
+          else if (origin && previous && runLink(previous) && "params" in event.proposal) {
+            if (origin === activeExperiment.value && origin.revision === event.proposal.base_revision) {
+              experiments.receive(event.proposal, item.message_id, experiments.fork(item.message_id, origin));
+            }
+          } else experiments.receive(event.proposal, item.message_id, origin, (prepare ?? inferred)?.title);
           if ("case" in event.proposal) historyOpen.value = false;
         }
         else {
@@ -443,7 +489,7 @@ async function send(prepare?: CaseReference) {
         </div>
         <p v-else-if="loading && !current" class="chat-quiet">正在加载…</p>
         <article v-for="item in current?.messages" :key="item.message_id" class="chat-message" :class="item.role"
-                 v-show="item.role === 'user' || item.status !== 'completed' || item.content || experimentCards[item.message_id]">
+                 v-show="item.role === 'user' || item.status !== 'completed' || item.content || experimentCards[item.message_id] || runLink(item)">
           <h2>{{ item.role === "user" ? "你" : "助教" }}</h2>
           <ul v-if="toolProgress[item.turn_id]?.length && item.role === 'assistant'" class="tool-progress"
               aria-label="查证进度" aria-live="polite">
@@ -475,9 +521,21 @@ async function send(prepare?: CaseReference) {
                       :disabled="sending || !!activeMessage" @click="send(source)">准备实验</button>
             </div>
           </nav>
-          <ExperimentDraftCard v-if="experimentCards[item.message_id]" :draft="experimentCards[item.message_id]"
-            :expanded="experimentPanelKey === item.message_id" :can-run="canRun"
-            @edit="experiments.open(item.message_id)"
+          <ExperimentRunCard v-if="runLink(item)?.run_id" :run-id="runLink(item)!.run_id!"
+            :can-rerun="canRun && !sending && !activeMessage && !!experimentCards[item.message_id]"
+            @rerun="send({ ...experimentCards[item.message_id].selection, title: experimentCards[item.message_id].title }, experimentCards[item.message_id])" />
+          <section v-else-if="runLink(item)" class="pending-run" aria-label="待核对的实验">
+            <p role="status">{{ runBusy[item.message_id] ? '正在核对确认结果…' : '等待确认结果' }}</p>
+            <p v-if="runErrors[item.message_id]" role="alert">{{ runErrors[item.message_id] }}</p>
+            <button class="mv-btn" type="button" :disabled="runBusy[item.message_id]"
+                    @click="runActions.verify(item.message_id, runLink(item)!.action_id, view.signal)">核对原方案</button>
+            <button v-if="runPending[item.message_id] && canRun" class="mv-btn" type="button" :disabled="runBusy[item.message_id]"
+                    @click="runActions.retry(current!.conversation_id, item.message_id, view.signal)">再次确认原方案</button>
+          </section>
+          <ExperimentDraftCard v-else-if="experimentCards[item.message_id]" :draft="experimentCards[item.message_id]"
+            :expanded="experimentPanelKey === item.message_id" :can-run="canRun" :ready="!!candidate(experimentCards[item.message_id])"
+            :action-error="runErrors[item.message_id]" @review="reviewRun(experimentCards[item.message_id])"
+            @edit="experimentPanelKey === item.message_id ? closeExperiment() : experiments.open(item.message_id)"
             @apply="experiments.change(experimentCards[item.message_id], experimentCards[item.message_id].suggestion!.params)" />
           <p v-for="entry in caseNotices[item.turn_id]" :key="entry.case_id" class="chat-quiet case-notice">
             {{ entry.title }}：{{ noticeText[entry.reason] }}
@@ -527,9 +585,12 @@ async function send(prepare?: CaseReference) {
       </form>
     </section>
     <ExperimentDraftPanel v-if="experimentPanel" :key="experimentPanel.messageId" :draft="experimentPanel" :can-run="canRun"
+      :ready="!!candidate(experimentPanel)" :action-error="runErrors[experimentPanel.messageId]" @review="reviewRun(experimentPanel)"
       @close="closeExperiment" @choose="experiments.choose(experimentPanel, $event)"
       @change="experiments.change(experimentPanel, $event)" @image="experiments.setImage(experimentPanel, $event)"
       @retry="experiments.load(experimentPanel)" />
+    <RunConfirmation v-if="confirmation" :draft="confirmation.draft" :selection="confirmation.selection"
+      :busy="!!runBusy[confirmation.draft.messageId]" @close="confirmation = undefined" @confirm="confirmRun" />
   </main>
 </template>
 
@@ -561,6 +622,8 @@ async function send(prepare?: CaseReference) {
 .chat-message.user { align-self: flex-end; background: var(--soft); border-radius: 14px 14px 4px 14px; padding: 10px 15px; }
 .chat-message h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
 .chat-message p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pending-run { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 8px; }
+.pending-run p { flex-basis: 100%; }
 .tool-progress { display: flex; flex-wrap: wrap; gap: 4px 12px; list-style: none; padding: 0; margin: 4px 0 10px; color: var(--muted); font-size: 13px; }
 .chat-reply { overflow-wrap: anywhere; }
 .chat-reply :deep(:is(p, ul, ol, pre, blockquote, table, .katex-display) + *) { margin-top: .65em; }

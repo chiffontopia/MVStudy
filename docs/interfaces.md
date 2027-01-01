@@ -114,7 +114,7 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 | 方法与路径 | 输入 → 成功响应 | 边界 |
 |---|---|---|
 | GET /assistant/conversations | 无 → items，每项含 conversation_id、title、updated_at，最近活动在前 | 只列本人，不返回摘要、他人标题或待发草稿 |
-| GET /assistant/conversations/{id} | 无 → 会话基本信息、按 seq 正序的 messages（消息字段及已授权的 action_id、run_id 关联） | 状态和图片另查 A3。对有历史案例 ID 的用户消息，另返回 C1 当前可读的 `referenced_cases: [{case_id,version,title}]`，不回传旧材料或内部摘要 |
+| GET /assistant/conversations/{id} | 无 → 会话基本信息、按 seq 正序的 messages（消息字段及已授权的 `action_id`、`run_id` 关联；待核对时 `run_id: null`） | 状态和图片另查 A3。对有历史案例 ID 的用户消息，另返回 C1 当前可读的 `referenced_cases: [{case_id,version,title}]`，不回传旧材料或内部摘要 |
 | PATCH /assistant/conversations/{id}；DELETE 同址 | PATCH 仅 title → 更新后的基本信息；DELETE → 204 | 空白标题 400；未登录 401，他人或已删除 404。新建不单设 POST，首发走 G3 |
 
 ### G3 对话与停止
@@ -140,11 +140,11 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 
 | 方法与路径 | 输入 → 成功响应 | 边界 |
 |---|---|---|
-| POST /assistant/actions | conversation_id、助手 message_id、A2 所需选择与完整参数；修订另带 action_id、expected_revision → action_id、revision、只在本轮内存使用的短期确认凭据 | 仅准备，不入队。服务端绑定本人、源消息、动作、修订及选择，凭据不可篡改。重复初建同一卡不能产生第二个动作，旧修订或已提交返回 409 |
-| POST /assistant/actions/{id}/confirm | revision、确认凭据 → 首次 202 {action_id,run_id,status:"queued",receipt:"…"}；已确认的同动作同修订返回 200 和同一 run_id | 当前身份与资源权限逐次重验；无效凭据拒绝，过期未提交须重新准备，错修订 409。A2 保留 400/403/404/413/503，模型无此工具 |
+| POST /assistant/actions | `conversation_id`、助手 `message_id`、A2 所需选择与完整参数；修订另带 `action_id`、`expected_revision` → 201 `{action_id,revision,confirmation}` | 仅准备，不入队。确认凭据有效 5 分钟，绑定本人、源消息、动作、修订及选择。重复初建、旧修订或已提交返回 409；本人同卡的冲突响应附当前 `action_id`、`revision`、`run_id`，可核对原动作 |
+| POST /assistant/actions/{id}/confirm | `{revision,confirmation}` → 首次 202 `{action_id,run_id,status:"queued",receipt}`；已确认的同动作同修订返回 200 和同一 `run_id` | 当前身份与资源权限逐次重验；无效凭据拒绝，过期未提交须重新准备，错修订 409。已提交但凭据过期时不补发回执。A2 保留 400/403/404/413/503，模型无此工具 |
 | GET /assistant/actions/{id} | 无 → action_id、revision、run_id（尚无可见提交时为 null） | 丢包查原动作，查不到确定结果时保持待确认；仅同键核对或重试，不能按最近运行猜测。已提交状态与产物由 A3 重查 |
 
-receipt 是服务端对实际入队选择与 run_id 的短期签名回执，仅供本次分析使用；只绑定已明确提交的输入、算法版本和参数，不代表用户能继续读取文件。凭据和回执均不交给模型、不写日志或聊天历史。丢失回执仍能查 A3；不能从 A3 补造参数。
+`receipt` 是服务端对实际入队选择与 `run_id` 的签名回执，有效 1 小时，仅留在当前聊天页面内存。它绑定已明确提交的输入、算法版本和参数；分析仍须再次检查 A3 与 F1 权限。凭据和回执均不交给模型、不写日志或聊天历史。丢失回执仍能查 A3；不能从 A3 补造参数。
 
 ### G5 本地测量与两次对比
 

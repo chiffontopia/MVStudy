@@ -15,6 +15,8 @@ export type Message = {
   status: "streaming" | "completed" | "stopped" | "failed";
   referenced_case_ids?: string[];
   referenced_cases?: CaseReference[];
+  action_id?: string;
+  run_id?: string | null;
 };
 
 export type CaseSelection = { case_id: string; version: number };
@@ -31,11 +33,17 @@ export type DraftProposal = { case: CaseSelection; base_revision: null }
   | { base_revision: number; params: Record<string, ParamValue>; apply: boolean };
 export type ChatInput = { turn_id: string; message: string; conversation_id?: string; cases?: CaseSelection[]; draft?: CaseSelection | DraftSnapshot };
 export type ExperimentInput = { file_id: string; name: string; media_type: string };
+export type RunSelection = CaseSelection & { conversation_id: string; message_id: string;
+  algorithm_id: string; algorithm_version: string; input_file_id: string; params: Record<string, ParamValue> };
+export type ActionLink = { action_id: string; run_id: string | null };
+export type ActionState = ActionLink & { revision: number };
+export type PreparedAction = { action_id: string; revision: number; confirmation: string };
+export type RunTarget = { run_id: string; receipt?: string };
 
 export type Transcript = Conversation & { messages: Message[] };
 
 export class ChatError extends Error {
-  constructor(message: string, readonly conversation?: string) { super(message); }
+  constructor(message: string, readonly conversation?: string, readonly status?: number, readonly action?: ActionState) { super(message); }
 }
 
 async function request(path: string, init: RequestInit = {}) {
@@ -46,7 +54,8 @@ async function request(path: string, init: RequestInit = {}) {
   const res = await fetch("/api/assistant" + path, { ...init, headers });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    throw new ChatError(body?.error?.message ?? "服务暂不可用，请稍后重试。", body?.conversation_id);
+    const link = typeof body?.action_id === "string" && Number.isInteger(body.revision) ? body as ActionState : undefined;
+    throw new ChatError(body?.error?.message ?? "服务暂不可用，请稍后重试。", body?.conversation_id, res.status, link);
   }
   return res;
 }
@@ -80,6 +89,25 @@ export async function prepareInput(source: File | (CaseSelection & { material_id
   return (await request("/experiment-inputs", { method: "POST", signal,
     body: source instanceof File ? form : JSON.stringify(source),
   })).json();
+}
+
+const actionPath = (id: string) => "/actions/" + encodeURIComponent(id);
+const actionSignal = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+
+export async function prepareAction(selection: RunSelection, signal: AbortSignal, previous?: ActionState): Promise<PreparedAction> {
+  return (await request("/actions", { signal: actionSignal(signal), method: "POST", body: JSON.stringify({
+    ...selection, ...(previous ? { action_id: previous.action_id, expected_revision: previous.revision } : {}),
+  }) })).json();
+}
+
+export async function confirmAction(action: PreparedAction, signal: AbortSignal): Promise<{ action_id: string; run_id: string; receipt?: string }> {
+  return (await request(actionPath(action.action_id) + "/confirm", { signal: actionSignal(signal), method: "POST",
+    body: JSON.stringify({ revision: action.revision, confirmation: action.confirmation }),
+  })).json();
+}
+
+export async function getAction(actionId: string, signal: AbortSignal): Promise<ActionState> {
+  return (await request(actionPath(actionId), { signal: actionSignal(signal), cache: "no-store" })).json();
 }
 
 export const toolLabels = { find_cases: "查找案例", read_course: "读取讲义", list_algorithms: "查询算法" };

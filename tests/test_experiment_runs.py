@@ -145,7 +145,7 @@ def publish(client, teacher, case_id, algorithms):
 def lab(app, accounts):
     client = app.test_client()
     with app.extensions["engine"].begin() as conn:
-        conn.execute(text("TRUNCATE pending_tool_events, learning_events, run_outputs, runs"))
+        conn.execute(text("TRUNCATE pending_tool_events, learning_events, assistant_run_links, run_outputs, runs"))
     case_id = "lab-" + uuid4().hex[:10]
     publish(client, accounts["t01"], case_id, ["edge"])
     return {"case_id": case_id, "version": 1, "algorithm_id": "edge",

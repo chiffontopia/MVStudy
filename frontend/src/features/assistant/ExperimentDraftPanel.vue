@@ -3,8 +3,8 @@ import { computed, nextTick, ref, watch } from "vue";
 import type { ParamRule, ParamValue } from "../experiments";
 import { algorithmKey, invalidParameter, paramLabel, rulesOf, type Draft } from "./experimentDraft";
 
-const props = defineProps<{ draft: Draft; canRun: boolean }>();
-const emit = defineEmits<{ close: []; choose: [key: string]; change: [params: Record<string, ParamValue>]; image: [source: File | string]; retry: [] }>();
+const props = defineProps<{ draft: Draft; canRun: boolean; ready: boolean; actionError?: string }>();
+const emit = defineEmits<{ close: []; choose: [key: string]; change: [params: Record<string, ParamValue>]; image: [source: File | string]; retry: []; review: [] }>();
 const root = ref<HTMLElement>();
 const issue = computed(() => invalidParameter(props.draft));
 const choiceLabels: Record<string, string> = { x: "水平方向", y: "垂直方向", both: "两个方向", erode: "腐蚀", dilate: "膨胀",
@@ -89,6 +89,8 @@ function upload(event: Event) {
         </template>
         <p v-else>当前账号没有实验运行权限。</p>
       </div>
+      <p v-if="actionError" class="error" role="alert">{{ actionError }}</p>
+      <button v-if="ready" class="mv-btn primary" type="button" aria-haspopup="dialog" @click="$emit('review')">核对并运行</button>
     </div>
   </aside>
 </template>

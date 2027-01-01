@@ -1,4 +1,4 @@
-"""Private G2/G3 persistence; shared Base, owned by the assistant domain."""
+"""Private G2–G4 persistence; shared Base, owned by the assistant domain."""
 
 from datetime import datetime
 
@@ -47,4 +47,20 @@ class Message(Base):
                         name="ck_assistant_messages_role_status"),
         Index("ux_assistant_messages_streaming", conversation_id, unique=True,
               postgresql_where=text("status = 'streaming'")),
+    )
+
+
+class RunLink(Base):
+    __tablename__ = "assistant_run_links"
+
+    action_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    message_id: Mapped[str] = mapped_column(ForeignKey("assistant_messages.message_id", ondelete="CASCADE"))
+    revision: Mapped[int]
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.run_id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uq_assistant_run_links_message"),
+        UniqueConstraint("run_id", name="uq_assistant_run_links_run"),
+        CheckConstraint("revision > 0", name="ck_assistant_run_links_revision"),
     )

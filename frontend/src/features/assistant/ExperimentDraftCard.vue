@@ -2,8 +2,8 @@
 import { computed } from "vue";
 import { invalidParameter, paramDisplay, paramLabel, type Draft } from "./experimentDraft";
 
-const props = defineProps<{ draft: Draft; expanded: boolean; canRun: boolean }>();
-defineEmits<{ edit: []; apply: [] }>();
+const props = defineProps<{ draft: Draft; expanded: boolean; canRun: boolean; ready: boolean; actionError?: string }>();
+defineEmits<{ edit: []; apply: []; review: [] }>();
 const issue = computed(() => {
   const draft = props.draft;
   if (draft.loading) return "正在读取算法…";
@@ -27,9 +27,11 @@ const issue = computed(() => {
       </dl>
     </div>
     <p v-if="issue" class="issue" aria-live="polite">{{ issue }}</p>
+    <p v-if="actionError" class="issue" role="alert">{{ actionError }}</p>
     <div class="actions">
       <button class="mv-btn" type="button" :id="'edit-draft-' + draft.messageId" aria-controls="experiment-panel"
-              :aria-expanded="expanded" @click="$emit('edit')">编辑方案</button>
+              :aria-expanded="expanded" @click="$emit('edit')">{{ expanded ? '收起方案' : '编辑方案' }}</button>
+      <button v-if="ready && !expanded" class="mv-btn primary" type="button" aria-haspopup="dialog" @click="$emit('review')">核对并运行</button>
       <template v-if="draft.suggestion">
         <span class="suggestion">建议：{{ Object.entries(draft.suggestion.params).map(([name, value]) => `${paramLabel(draft, name)} ${paramDisplay(value)}`).join('、') }}</span>
         <button class="mv-btn" type="button" @click="$emit('apply')">采用建议</button>

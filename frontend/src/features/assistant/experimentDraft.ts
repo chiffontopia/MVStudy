@@ -1,7 +1,7 @@
 import { computed, ref } from "vue";
 import { readCase, type CaseMaterial } from "../cases";
 import { fetchInput, listAlgorithms, type Algorithm, type Catalog, type ParamValue } from "../experiments";
-import { prepareInput, type CaseSelection, type DraftProposal, type DraftSnapshot, type ExperimentInput } from "./api";
+import { prepareInput, type CaseSelection, type DraftProposal, type DraftSnapshot, type ExperimentInput, type RunSelection } from "./api";
 
 export type Draft = {
   messageId: string; selection: CaseSelection; revision: number; title: string;
@@ -51,7 +51,7 @@ export function invalidParameter(draft: Draft): { field: string; text: string } 
 }
 
 /** 42 的输入：只从当前卡片构造，不从消息正文或旧回执取值。 */
-export function confirmationCandidate(draft: Draft, conversation_id: string, canRun: boolean) {
+export function confirmationCandidate(draft: Draft, conversation_id: string, canRun: boolean): RunSelection | undefined {
   if (!canRun || !draft.algorithm || !draft.image || draft.loading || draft.imageLoading || invalidParameter(draft)) return;
   return { conversation_id, message_id: draft.messageId, ...draft.selection,
     algorithm_id: draft.algorithm.algorithm_id, algorithm_version: draft.algorithm.algorithm_version,
@@ -71,7 +71,7 @@ export function useExperimentDraft() {
   function reset() {
     for (const controller of imageRequests.values()) controller.abort();
     imageRequests.clear();
-    for (const item of Object.values(drafts.value)) if (item.preview) URL.revokeObjectURL(item.preview);
+    for (const preview of new Set(Object.values(drafts.value).map(item => item.preview))) if (preview) URL.revokeObjectURL(preview);
     drafts.value = {};
     activeKey.value = panelKey.value = "";
   }
@@ -126,7 +126,9 @@ export function useExperimentDraft() {
       if (signal.aborted) return;
       const file = typeof source === "string" ? await fetchInput(input.file_id) : source.slice(0, source.size, input.media_type);
       if (signal.aborted) return;
-      if (item.preview) URL.revokeObjectURL(item.preview);
+      if (item.preview && !Object.values(drafts.value).some(other => other !== item && other.preview === item.preview)) {
+        URL.revokeObjectURL(item.preview);
+      }
       item.image = input;
       item.preview = URL.createObjectURL(file);
     } catch (error) {
@@ -172,5 +174,11 @@ export function useExperimentDraft() {
     }
   }
 
-  return { drafts, panelKey, panel, active, reset, open, clearContext, choose, load, setImage, change, snapshot, receive };
+  function fork(messageId: string, source: Draft) {
+    drafts.value[messageId] = { ...source, messageId, params: { ...source.params }, suggestion: undefined };
+    open(messageId);
+    return drafts.value[messageId];
+  }
+
+  return { drafts, panelKey, panel, active, reset, open, clearContext, choose, load, setImage, change, snapshot, receive, fork };
 }

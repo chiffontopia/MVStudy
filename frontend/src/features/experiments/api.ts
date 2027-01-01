@@ -75,16 +75,16 @@ export function submitRun(body: {
   })
 }
 
-export function getRun(runId: string): Promise<Run> {
-  return request(`/api/runs/${encodeURIComponent(runId)}`)
+export function getRun(runId: string, signal?: AbortSignal): Promise<Run> {
+  return request(`/api/runs/${encodeURIComponent(runId)}`, { signal, cache: 'no-store' })
 }
 
 export function outputUrl(runId: string, fileId: string): string {
   return `${BASE}/api/runs/${encodeURIComponent(runId)}/outputs/${encodeURIComponent(fileId)}`
 }
 
-async function fetchImage(url: string): Promise<Blob> {
-  const response = await fetch(url, { headers: authHeaders() })
+async function fetchImage(url: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(url, { headers: authHeaders(), signal, cache: 'no-store' })
   if (!response.ok) throw new Error(`图片下载失败（${response.status}）`)
   return response.blob()
 }
@@ -93,8 +93,8 @@ export function fetchInput(fileId: string) {
   return fetchImage(`${BASE}/api/files/${encodeURIComponent(fileId)}`)
 }
 
-export function fetchOutput(runId: string, fileId: string) {
-  return fetchImage(outputUrl(runId, fileId))
+export function fetchOutput(runId: string, fileId: string, signal?: AbortSignal) {
+  return fetchImage(outputUrl(runId, fileId), signal)
 }
 
 /** 保留原调用名；正式实验和通用上传共用 F1。 */

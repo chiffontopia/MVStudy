@@ -120,7 +120,7 @@ class CasesCatalogTest(unittest.TestCase):
         ``case_versions`` 的外键在提交时失败。
         """
 
-        run_sql("TRUNCATE learning_events, run_outputs, runs, materials, "
+        run_sql("TRUNCATE learning_events, assistant_run_links, run_outputs, runs, materials, "
                 "case_algorithms, case_versions, cases")
         session = build_session_factory(build_engine(TEST_URL))()
         try:

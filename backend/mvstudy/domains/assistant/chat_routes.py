@@ -23,6 +23,7 @@ from .guided_tools import GuidedEvidence, guided_turn
 from .experiment_draft import case_of, draft_input, draft_scope, register_experiment_inputs
 from .learning_context import refresh_summary, teaching_input
 from .models import Conversation, Message
+from .run_actions import linked_runs, register_run_actions
 from .turns import AssistantError
 
 
@@ -66,6 +67,7 @@ def chat_input():
 
 def register_chat(api, actor_provider):
     register_experiment_inputs(api, actor_provider)
+    register_run_actions(api, actor_provider)
     def owner():
         actor = actor_provider()
         if actor is None:
@@ -74,7 +76,8 @@ def register_chat(api, actor_provider):
 
     @api.after_request
     def private_response(response):
-        if request.endpoint in {"assistant.conversations", "assistant.conversation", "assistant.chat", "assistant.stop", "assistant.experiment_input"}:
+        if (request.endpoint in {"assistant.conversations", "assistant.conversation", "assistant.chat", "assistant.stop", "assistant.experiment_input"}
+                or (request.endpoint or "").startswith("assistant.actions_")):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -106,12 +109,15 @@ def register_chat(api, actor_provider):
             expire_turn(session, conversation_id)
             messages = list(session.scalars(select(Message).where(Message.conversation_id == conversation_id)
                                             .order_by(Message.seq)))
-            current = current_cases(session, actor_provider(),
+            actor = actor_provider()
+            current = current_cases(session, actor,
                                     (case_id for message in messages for case_id in message.referenced_case_ids))
+            links = {link.message_id: {"action_id": link.action_id, "run_id": link.run_id}
+                     for link in linked_runs(session, conversation_id, include_pending=True)} if "case.read" in actor["permissions"] else {}
             return jsonify(**conversation_info(row), messages=[
                 message_info(message) | ({"referenced_cases": [current[case_id] for case_id in message.referenced_case_ids
                                                                 if case_id in current]}
-                                         if message.referenced_case_ids else {})
+                                         if message.referenced_case_ids else {}) | links.get(message.message_id, {})
                 for message in messages
             ])
 

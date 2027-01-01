@@ -66,3 +66,11 @@ def deliver_pending(session: Session, deadline: float) -> None:
                 log.warning("工具事件待补发：%s (%s)", row.event_id, failure_kind(error))
                 if isinstance(error, OperationalError):
                     break
+
+
+def publish_pending(factory, deadline):
+    try:
+        with factory() as session:
+            deliver_pending(session, deadline)
+    except Exception as error:
+        log.warning("工具事件待补发 (%s)", failure_kind(error))

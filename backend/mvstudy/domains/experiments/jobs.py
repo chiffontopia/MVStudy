@@ -127,10 +127,12 @@ def submit_run(session: Session, actor: dict, body: dict) -> dict:
     return result
 
 
-def enqueue_run(session: Session, actor: dict, body: dict) -> dict:
-    """A2 入队；调用方可在同一事务中保存工具事件后再提交。"""
-    owner_id = require_access(actor, create=True)
+def check_run_input(session: Session, actor: dict, body: dict, *, explicit=False) -> tuple[dict, dict]:
+    """A2 校验，不写入运行；显式确认不允许服务端代填参数。"""
+    require_access(actor, create=True)
     spec, params = validate_input(body)
+    if explicit and ("params" not in body or params.keys() != body["params"].keys()):
+        raise RunError("invalid_params", "请明确提供方案中的全部参数。")
     class_id = body.get("class_id")
     if class_id is not None:
         if not _id(class_id) or not any(c["class_id"] == class_id for c in actor.get("classes", [])):
@@ -145,9 +147,15 @@ def enqueue_run(session: Session, actor: dict, body: dict) -> dict:
     if source is None:
         raise RunError("not_found", "输入文件不存在。", 404)
     validate_input_image(source[1])
+    return spec, params
+
+
+def enqueue_run(session: Session, actor: dict, body: dict, *, explicit=False) -> dict:
+    """A2 入队；调用方可在同一事务中保存工具事件后再提交。"""
+    spec, params = check_run_input(session, actor, body, explicit=explicit)
     run_id = f"run_{uuid4().hex}"
     session.add(Run(
-        run_id=run_id, owner_id=owner_id, class_id=class_id,
+        run_id=run_id, owner_id=actor["user_id"], class_id=body.get("class_id"),
         case_id=body["case_id"], version=body["version"],
         algorithm_id=body["algorithm_id"], algorithm_version=body["algorithm_version"],
         input_file_id=body["input_file_id"], params=params, timeout_s=spec["timeout_s"],
