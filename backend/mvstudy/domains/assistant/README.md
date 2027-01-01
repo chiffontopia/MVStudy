@@ -98,3 +98,23 @@ $env:PYTHONPATH = "backend"
 - 本地识别只能减少误粘贴，无法区分所有公式和程序表达式。没有外发许可时使用显式操作；源码与差异始终走 7 号本地评审入口。
 
 固定模型回归通过 G1 和真实 SDK Runner，覆盖矛盾批次零调用、重复选择只提交一次、模型捏造对象、源码/脚本零外发、普通教学问题、超时取消和逐请求身份。
+
+## G2/G3 私有聊天（35）
+
+登录后访问 `/assistant?chat=new`。不填案例即可首发；受理后会话、问题和待回答占位一并入库。刷新、重登可从历史找回，支持改名及确认删除。首版一次发送正文与终态；生成超时为 60 秒，进程中断后读会话或续发时回收逾期占位。无参数入口和原工具深链仍使用 G1。
+
+聊天外发独立于 G1，默认关闭。仅对批准外发的课程文本，由部署方显式设置 `ASSISTANT_CHAT_ENABLED=1`、`ASSISTANT_CHAT_API_ENDPOINT`（获准的 Chat Completions 基址）、`ASSISTANT_CHAT_API_KEY`、`ASSISTANT_CHAT_MODEL`。每轮至多请求一次，最多生成 1,200 token；只传当前课程问题和经检查的近期完整问答，不带账号或会话标识、附件、课程工具或追踪数据。现有 Compose 的 API 网络仍为 internal；实网准入属于 34/47，未获准时保持关闭。
+
+使用专用 `TEST_DATABASE_URL` 与临时文件卷；以下从仓库根运行，不调用真实模型。迁移用例分别验证空库及含原有账号的 0013 升级库，并在两库执行 `alembic check`。
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path backend).Path
+python -m pytest -q tests/test_assistant_chat.py tests/test_assistant_tools.py backend/mvstudy/domains/assistant
+python -m alembic heads
+python tools/check_layout.py
+npm.cmd ci --prefix frontend
+npm.cmd test --prefix frontend -- src/features/assistant src/features/review
+npm.cmd run build --prefix frontend
+```
+
+前端测试工具需要 Node 22.22.2+（22 系列）或 Node 24.15+（24 系列）。测试通过已登录路由、Vue 可见交互和本机模型替身验证；替身只能由测试宿主注入，不会在正式环境兜底。

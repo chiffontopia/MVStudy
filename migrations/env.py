@@ -15,6 +15,7 @@ from sqlalchemy import engine_from_config, pool
 import mvstudy.db
 import mvstudy.domains.analytics.models
 import mvstudy.domains.assistant.events
+import mvstudy.domains.assistant.models
 import mvstudy.domains.cases.models
 import mvstudy.domains.experiments.models
 import mvstudy.domains.platform.models

@@ -222,4 +222,7 @@ def create_assistant_blueprint(actor_provider, tools, model=None, *, timeout_s=3
         except Exception:
             raise AssistantError("service_unavailable", "工具或模型暂不可用，请保留输入。", 503) from None
 
+    from .chat_routes import register_chat
+
+    register_chat(api, actor_provider)
     return api

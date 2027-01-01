@@ -41,6 +41,10 @@ def load_config() -> dict:
         "ASSISTANT_API_ENDPOINT": os.getenv("ASSISTANT_API_ENDPOINT", "").strip(),
         "ASSISTANT_API_KEY": os.getenv("ASSISTANT_API_KEY", "").strip(),
         "ASSISTANT_MODEL": os.getenv("ASSISTANT_MODEL", "").strip(),
+        "ASSISTANT_CHAT_ENABLED": os.getenv("ASSISTANT_CHAT_ENABLED", "").strip().lower() in {"1", "true"},
+        "ASSISTANT_CHAT_API_ENDPOINT": os.getenv("ASSISTANT_CHAT_API_ENDPOINT", "").strip(),
+        "ASSISTANT_CHAT_API_KEY": os.getenv("ASSISTANT_CHAT_API_KEY", "").strip(),
+        "ASSISTANT_CHAT_MODEL": os.getenv("ASSISTANT_CHAT_MODEL", "").strip(),
     }
 
 

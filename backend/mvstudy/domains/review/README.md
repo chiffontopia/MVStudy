@@ -50,13 +50,12 @@ python -m pytest backend/mvstudy/domains/review tests/test_private_review.py tes
 python tools/check_layout.py
 ```
 
-前端宿主尚未登记通用测试依赖。按当前仓库的锁文件安装后，临时安装以下测试工具，不改共享依赖清单。
+前端测试依赖已登记在锁文件中。使用 Node 22.22.2+（22 系列）或 Node 24.15+（24 系列），按锁文件安装后运行：
 
 ```powershell
 Push-Location frontend
 npm.cmd ci
-npm.cmd install --no-save vitest@3 @vue/test-utils@2 jsdom@26
-.\node_modules\.bin\vitest.cmd run src/features/review
+npm.cmd test -- src/features/review
 npm.cmd run build
 npm.cmd run build -- --mode review-demo --outDir dist/review-demo
 Pop-Location
