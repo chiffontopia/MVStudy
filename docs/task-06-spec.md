@@ -2,6 +2,8 @@
 
 [本地 tracker 与执行约定](development.md) · [字段字典](database.md) · [接口契约](interfaces.md)
 
+后续的[聊天式智能助教 P0](task-06-p0-spec.md)单独领票。本 Spec 仍只覆盖原 G1、H1 与部署。
+
 ## Problem Statement
 
 一句“看看这个算法”既可能是问原理也可能想运行；部署时还要让同一套代码、文件和运行环境在答辩机器上恢复。

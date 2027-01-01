@@ -104,3 +104,46 @@ S1 的 code/archive/image 对应源码、代码包、截图。9 号保存提交�
 E2、E3 和 G1 班级统计使用[同一口径](task-08-spec.md#implementation-decisions)：只统计 `[from,to)` 内发布的实验任务，按发布时应交名单计数；只计 `min(to,as_of)` 之前的提交，同一学生对同一任务重交只算一次。
 
 E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 号 assignment.published / grade.saved（published/graded，带 assignment_id，评分另带 submission_id）；5 号 question.answered（answered/insufficient_evidence，可带 topic）；6 号 tool.finished（succeeded/failed，仅统计工具调用，附已有运行编号）；9 号 submission.created（submitted，带 assignment_id、submission_id）。同一条提问经过 Agent 和 RAG 时，高频问题只数 5 号事件。提交、成绩以业务事务为准，事件发送失败使用原 event_id 补发。
+
+## 智能助教 P0 增量
+
+[独立 Spec](task-06-p0-spec.md) · [字段与事务](database.md#智能助教-p0-增量)。以下是 **6 号待实现** 的聊天契约，沿用本页 `/api`、Bearer、时间与错误约定。既有 G1 仍返回 JSON，显式工具无须会话或模型。新入口不循环调用 G1，不改其他域 HTTP 或事件口径。
+
+### G2 私有会话
+
+| 方法与路径 | 输入 → 成功响应 | 边界 |
+|---|---|---|
+| GET /assistant/conversations | 无 → items，每项含 conversation_id、title、updated_at，最近活动在前 | 只列本人，不返回摘要、他人标题或待发草稿 |
+| GET /assistant/conversations/{id} | 无 → 会话基本信息、按 seq 正序的 messages（消息字段及已授权的 action_id、run_id 关联） | 状态和图片另查 A3。历史案例 ID 重新按 C1 解析，不回传旧材料或内部摘要 |
+| PATCH /assistant/conversations/{id}；DELETE 同址 | PATCH 仅 title → 更新后的基本信息；DELETE → 204 | 空白标题 400；未登录 401，他人或已删除 404。新建不单设 POST，首发走 G3 |
+
+### G3 对话与停止
+
+- **POST /assistant/chat**：必填随机唯一 `turn_id`、非空 `message`；续聊带 `conversation_id`。可选 `cases`（本轮用户选择的 case_id、version 对数组）、`targets`（同 G5）、`draft`（本轮面板修订号、A1 选择与参数，不含文件内容）。不收 actor、角色、历史、摘要、工具结果、任意指令字段或源码；材料和运行由服务端重取。首发仅在校验通过后建会话。重发同一回合不启动第二次生成；本人重复键返回 409 并给可恢复的会话编号；不同属主不透露编号。已有活动回合另发返回 409。
+- **响应**：200 `text/event-stream`，浏览器用带 Bearer 的 POST 流读取。每条事件含 conversation_id、turn_id、助手 message_id 和流内递增 seq（不是数据库消息序号）。`turn.started` → 零或多条过程事件 → 唯一终态。连接中断以 G2 持久状态为准，不自动重放 POST。
+
+| 事件 | 业务负载 |
+|---|---|
+| tool.started / tool.completed / tool.failed | call_id、已校验的工具名；结束时附可显示状态或安全错误。只报告实际调用，不流出内部推理、原始工具参数或文件 |
+| citation / artifact.created | 本轮已核验的 case_id、version、material_id、locator；或带来源、单位的本地测量结果。仅本轮展示 |
+| action.required | kind 为 needs_input 或 experiment_draft；给缺项或待应用的参数变更与 base_revision，不能代表已入队 |
+| message.delta | 追加正文 text。按回合路由，同一 seq 不重复追加 |
+| turn.completed / turn.failed | 前者 status 为 completed 或 stopped；后者给 code、message。先落终态再通知，追问或草稿也可正常结束本轮 |
+
+- **POST /assistant/turns/{turn_id}/stop**：仅本人，返回当前终态；已结束不改写。停止或断流中止本轮生成，保留已经收到并落库的部分，标 stopped；进程中断遗留 streaming 超过整轮截止时间后在读回或续发前转 failed。发送首帧前走通用 HTTP 错误；首帧后不可改 HTTP 状态，以失败事件和恢复状态表示。停止生成不取消实验。
+
+### G4 准备、确认与找回一次实验
+
+| 方法与路径 | 输入 → 成功响应 | 边界 |
+|---|---|---|
+| POST /assistant/actions | conversation_id、助手 message_id、A2 所需选择与完整参数；修订另带 action_id、expected_revision → action_id、revision、只在本轮内存使用的短期确认凭据 | 仅准备，不入队。服务端绑定本人、源消息、动作、修订及选择，凭据不可篡改。重复初建同一卡不能产生第二个动作，旧修订或已提交返回 409 |
+| POST /assistant/actions/{id}/confirm | revision、确认凭据 → 首次 202 {action_id,run_id,status:"queued",receipt:"…"}；已确认的同动作同修订返回 200 和同一 run_id | 当前身份与资源权限逐次重验；无效凭据拒绝，过期未提交须重新准备，错修订 409。A2 保留 400/403/404/413/503，模型无此工具 |
+| GET /assistant/actions/{id} | 无 → action_id、revision、run_id（尚无可见提交时为 null） | 丢包查原动作，查不到确定结果时保持待确认；仅同键核对或重试，不能按最近运行猜测。已提交状态与产物由 A3 重查 |
+
+receipt 是服务端对实际入队选择与 run_id 的短期签名回执，仅供本次分析使用；只绑定已明确提交的输入、算法版本和参数，不代表用户能继续读取文件。凭据和回执均不交给模型、不写日志或聊天历史。丢失回执仍能查 A3；不能从 A3 补造参数。
+
+### G5 本地测量与两次对比
+
+**POST /assistant/measurements**：conversation_id、targets（1 或 2 个不同的 {run_id,receipt?}）、可选 region（原图坐标 x、y、width、height 整数；左上原点、右下开区间）、可选 operations（仅像素、直方图、区域、差异白名单）。仅限该会话关联且本人可读的运行；服务端从 A3 和 read_output 选真实产物，不接收图片路径、客户端计数或程序。G3 的分析工具复用同一用例。
+
+200 返回逐项运行来源、尺寸、区域、指标名、值、单位及比例分母；双结果另给可比范围、差值或受限原因。分母为 0 返回 null。无权 403/404，非法区域或操作 400，未成功 409，读取故障 503；任一项不可用不返回伪对比，单项卡片仍可独立查看。缺回执只做可证明的输出测量；伪造或错配回执拒绝。回执有效时仍按 F1 重新授权原图。

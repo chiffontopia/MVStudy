@@ -66,3 +66,17 @@
 | pending_tool_events · 6 / 6 | event_id PK；payload 对象，固定的 tool.finished 事件 | G1 入队与待发事件同事务提交；E1 确认后同事务删除待发项。失败只重放事件，不重放工具 |
 
 **派生值：** 首页计数、最新提交、问答引用、差异详情和周报可按需计算。问答使用 2 号的材料位置；静态差异复用两份输入；周报返回统计区间及生成时间。所选周报数据来自同一次统计快照。
+
+## 智能助教 P0 增量
+
+[6 号独立 Spec](task-06-p0-spec.md) · [G2～G5](interfaces.md#智能助教-p0-增量)。以下为待建表，只有 6 号读写。35 建会话与消息，42 增加动作关联；各票从当时唯一 head 追加迁移，不改已发布 revision。现有 `pending_tool_events` 只做事件补发。
+
+| 表 | 字段 | 约束与读法 |
+|---|---|---|
+| assistant_conversations | conversation_id PK；owner_id →users；title text；summary 对象={}；summary_through bigint=0；created_at、updated_at 时间=now | 按 owner_id、updated_at、conversation_id 查最近会话。摘要只覆盖至本会话已完成的消息序号，0 表示尚未汇总；不设置会话级案例 |
+| assistant_messages | message_id PK；conversation_id →assistant_conversations；turn_id text；seq bigint；role text；content text；status text；referenced_case_ids text[]={}；knowledge_ids text[]={}；created_at、updated_at 时间=now | UQ(conversation_id,seq)，seq 从 1 递增；UQ(turn_id,role)，每个全局随机回合键至多一对 user/assistant。user 只取 completed；assistant 取 streaming/completed/stopped/failed。同一会话至多一条 streaming（部分唯一索引） |
+| assistant_run_links | action_id PK；message_id →assistant_messages UQ；revision int；run_id →runs? UQ；created_at 时间=now | 每张方案卡归属一条助手消息；revision 为正，随准备确认的草稿修订递增。run_id 为空表示未入队，有值后不可改绑。主动重跑用新消息和新动作 |
+
+- 每次读写由会话属主向下查消息、动作；归属不符按不存在处理。首发时一个短事务创建会话、用户消息和助手占位；后续按会话互斥分配序号。单独短事务结束回合，仅允许 streaming 转一个终态。不得跨模型请求、流式传输或 worker 等待持锁。
+- referenced_case_ids 只记该条用户消息主动引用的案例 ID；knowledge_ids 用知识清单的稳定英文 ID。正文按当时对话显示，不能充当实验实参或新版课程事实。不另存课程版本、引用位置、材料、图片、参数、模型请求或工具原始结果快照。短期凭据不入历史。
+- G4 确认锁定归属正确的动作，核对修订；同一事务内调用实验域公开入队用例、写 run_id 及待发工具事件。失败整体回滚；重复确认复用已提交的运行。删除会话级联删除消息、摘要及动作关联，绝不级联到 runs、files 或学情事件。迟到的流、摘要或工具回包不能重建已删会话。

@@ -25,6 +25,19 @@ Issue tracker: 本地 .scratch/mvstudy/issues/；只执行该 Spec 在 Further N
 | [8 号 · 学情分析与教师周报](task-08-spec.md) | [08 用已知班级数据生成可复算的周报](../.scratch/mvstudy/issues/08-weekly-metrics.md) | [15 幂等接收班级学习事件](../.scratch/mvstudy/issues/15-events.md)、[26 教师读取真实班级统计和周报](../.scratch/mvstudy/issues/26-analytics.md) |
 | [9 号 · 学生任务、不可变提交与成绩](task-09-spec.md) | [09 在提交前查看可评审源码清单](../.scratch/mvstudy/issues/09-inspect-files.md) | [17 上传并重交不可变的作业版本](../.scratch/mvstudy/issues/17-submit.md)、[19 学生查看自己各版成绩](../.scratch/mvstudy/issues/19-results.md) |
 
+## 6 号独立增量：聊天式智能助教 P0
+
+[P0 Spec 与完整依赖表](task-06-p0-spec.md#further-notes)单独执行，不并入上表九份基线 Spec 的派单范围。34～47 均归 6 号；不重开 01～33，不要求其他成员增加接口。
+
+在 Spec、[知识清单](task-06-knowledge-map-v1.md)、字段与接口增量和新票均已纳入同一 Git 基线后使用：
+
+```text
+$implement-spec docs/task-06-p0-spec.md
+Issue tracker: 本地 .scratch/mvstudy/issues/；只执行本 Spec 的 Further Notes 所列 34～47，按 Blocked by 和外部条件领取。
+```
+
+先看 [34 真实模型准入](../.scratch/mvstudy/issues/34-model-check.md)。未取得新许可时保留该票，从 [35 私有聊天](../.scratch/mvstudy/issues/35-private-chat.md)开始，用本地固定模型完成 35～46。46 只证明本地链路；[47 真实教学验收](../.scratch/mvstudy/issues/47-live-teaching.md)通过才交付完整 P0。
+
 ## 领票与关闭
 
 - Tracker 采用本地 Markdown，每票一个文件，编号全项目唯一。Parent 指向所属 Spec；Blocked by 列的是必须先合入的交付。ready-for-agent 是分流标签；只有前置票均已完成，且该票列出的外部输入可用时才领取。01～09 是初始可开工的九张票。
