@@ -50,7 +50,7 @@ router.beforeEach(async (to) => {
   }
   if (!currentActor.value) {
     const restored = await restoreSession();
-    if (!restored) return { path: "/login", query: { redirect: to.fullPath } };
+    if (!restored) return { path: "/login", query: { redirect: to.redirectedFrom?.fullPath ?? to.fullPath } };
   }
   // 前端守卫只负责体验；真正的权限判断在后端接口，直接请求同样返回 403。
   const required = to.meta.permission as string | undefined;

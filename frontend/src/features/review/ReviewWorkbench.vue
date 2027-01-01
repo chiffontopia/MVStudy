@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, reactive, ref, watch } from 'vue'
-import { RouterLink, routeLocationKey } from 'vue-router'
+import { RouterLink, routeLocationKey, type LocationQueryRaw } from 'vue-router'
 import { currentActor } from '../platform'
 import SubmissionDiff from './SubmissionDiff.vue'
 import ReviewSubmissionPicker from './ReviewSubmissionPicker.vue'
@@ -8,6 +8,9 @@ import { fetchReview, reviewSource, reviewSubmission, type Review, type ReviewLa
 
 const props = defineProps<{ authenticated?: boolean; embedded?: boolean }>()
 const route = inject(routeLocationKey, null)
+const baseQuery = computed<LocationQueryRaw>(() => props.embedded
+  ? { tab: 'review', chat: route?.query.chat }
+  : {})
 const hasSelection = computed(() => props.authenticated && route &&
   ('submission_id' in route.query || 'file_id' in route.query))
 const mayReview = computed(() => currentActor.value?.role_id === 'teacher' &&
@@ -142,10 +145,10 @@ function restoreReview() {
         <h1>代码评审</h1>
         <span class="scope" v-if="!authenticated">本地演示</span>
       </header>
-      <ReviewSubmissionPicker v-if="authenticated && mayReview" :key="currentActor?.user_id" />
+      <ReviewSubmissionPicker v-if="authenticated && mayReview" :key="currentActor?.user_id" :base-query="baseQuery" />
       <div v-if="hasSelection && !target" class="notice error" role="alert">
         {{ mayReview ? '作业链接不完整，请从批改页重新选择版本和文件。' : '当前账号无权评审作业。' }}
-        <RouterLink :to="{ query: {} }">返回粘贴评审</RouterLink>
+        <RouterLink :to="{ query: baseQuery }">返回粘贴评审</RouterLink>
       </div>
       <form v-if="authenticated && !hasSelection" class="review-lookup" @submit.prevent="restoreReview">
         <label for="review-id">查找历史评审</label>
@@ -155,7 +158,8 @@ function restoreReview() {
         </div>
       </form>
       <section v-if="!hasSelection || target" class="workspace">
-        <SubmissionDiff v-if="target" :key="target.submission_id + '/' + target.file_id" class="panel" :target="target">
+        <SubmissionDiff v-if="target" :key="target.submission_id + '/' + target.file_id" class="panel"
+                        :target="target" :base-query="baseQuery">
           <button type="button" :disabled="loading" @click="review">{{ loading ? '分析中…' : '静态评审' }}</button>
         </SubmissionDiff>
         <div v-else class="panel editor">
@@ -202,7 +206,7 @@ function restoreReview() {
               行号对应这次提交的原文件。
               <RouterLink
                 v-if="!target && mayReview"
-                :to="{ query: { submission_id: result.submission_id, file_id: result.file_id } }"
+                :to="{ query: { ...baseQuery, submission_id: result.submission_id, file_id: result.file_id } }"
               >打开作业对比</RouterLink>
             </p>
             <p v-else-if="!reviewedCode" class="review-location-note">历史评审未保存源码，行号仅供参考。</p>

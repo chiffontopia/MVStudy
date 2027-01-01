@@ -11,6 +11,8 @@ const draft = ref("");
 const loading = ref(false);
 const sending = ref(false);
 const historyOpen = ref(false);
+const historyToggle = ref<HTMLButtonElement>();
+const historyBack = ref<HTMLButtonElement>();
 const historyError = ref("");
 const notice = ref("");
 const edit = ref<"rename" | "delete">();
@@ -27,6 +29,13 @@ onBeforeUnmount(() => { owner.abort(); view.abort(); });
 
 const link = (chat: string) => ({ path: "/assistant", query: { chat } });
 const failure = (error: unknown) => error instanceof ChatError ? error.message : "无法连接服务，请重试。";
+
+async function setHistory(open: boolean) {
+  if (historyOpen.value === open) return;
+  historyOpen.value = open;
+  await nextTick();
+  (open ? historyBack : historyToggle).value?.focus();
+}
 
 async function refreshHistory() {
   const version = ++historyVersion;
@@ -146,12 +155,12 @@ async function send() {
 
 <template>
   <main class="mv-page chat-shell" :class="{ 'history-open': historyOpen }">
-    <aside class="chat-history" aria-label="会话历史">
+    <aside id="chat-history" class="chat-history" aria-label="会话历史" @keydown.esc="setHistory(false)">
       <header class="history-header">
         <h2>会话历史</h2>
-        <button class="mv-btn narrow" type="button" @click="historyOpen = false">返回</button>
+        <button ref="historyBack" class="mv-btn narrow" type="button" @click="setHistory(false)">返回</button>
       </header>
-      <RouterLink class="mv-btn new-chat" :to="link('new')" @click="historyOpen = false">
+      <RouterLink class="mv-btn new-chat" :to="link('new')" @click="setHistory(false)">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         新对话
       </RouterLink>
@@ -164,15 +173,17 @@ async function send() {
         <RouterLink v-for="item in items" :key="item.conversation_id" :to="link(item.conversation_id)"
                     :aria-current="chat === item.conversation_id ? 'page' : false"
                     :class="{ selected: chat === item.conversation_id }" :title="item.title"
-                    @click="historyOpen = false">
+                    @click="setHistory(false)">
           {{ item.title }}
         </RouterLink>
       </nav>
     </aside>
     <section class="chat-main" aria-label="智能助教">
       <header class="chat-header">
-        <button class="mv-btn narrow" type="button" @click="historyOpen = true">历史</button>
         <h1>{{ current?.title ?? "智能助教" }}</h1>
+        <button ref="historyToggle" class="mv-btn narrow" type="button" aria-controls="chat-history"
+                :aria-expanded="historyOpen" @click="setHistory(true)">历史</button>
+        <slot name="tools" />
         <div v-if="current && !edit" class="chat-header-actions">
           <button class="mv-btn" type="button" :disabled="sending" @click="openRename">改名</button>
           <button class="mv-btn" type="button" :disabled="sending" @click="edit = 'delete'">删除</button>
@@ -233,9 +244,8 @@ async function send() {
 .chat-history .chat-quiet, .chat-side-error { padding: 13px 3px 0; font-size: 14px; }
 .chat-main { display: grid; grid-template-rows: auto minmax(280px, 1fr) auto; overflow: hidden; }
 .chat-header { border-bottom: 1px solid var(--edge); padding: 15px 22px; flex-wrap: wrap; }
-.chat-header h1 { font-size: 19px; overflow-wrap: anywhere; }
+.chat-header h1 { font-size: 19px; overflow-wrap: anywhere; margin-inline-end: auto; }
 .chat-header-actions, .chat-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.chat-header-actions { margin-left: auto; }
 .chat-header-actions .mv-btn { min-height: 34px; padding: 5px 12px; }
 .chat-edit { flex-basis: 100%; }
 .chat-edit input { flex: 1; }
@@ -257,6 +267,8 @@ async function send() {
 @media (max-width: 680px) {
   .chat-shell { grid-template-columns: minmax(0, 1fr); }
   .chat-shell:not(.history-open) .chat-history, .chat-shell.history-open .chat-main { display: none; }
+  .chat-header h1 { flex-basis: 100%; }
+  .chat-header-actions { margin-inline-start: auto; }
   .narrow { display: inline-flex; }
 }
 </style>

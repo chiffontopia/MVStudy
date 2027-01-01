@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, type LocationQueryRaw } from 'vue-router'
 import {
   reviewAssignments, reviewRoster, reviewVersions,
   type ReviewAssignment, type ReviewStudent, type ReviewVersion,
 } from './api'
+
+defineProps<{ baseQuery?: LocationQueryRaw }>()
 
 const expanded = ref(false)
 const assignments = ref<ReviewAssignment[]>([])
@@ -112,7 +114,7 @@ function toggle() {
         </select>
       </label>
       <RouterLink v-if="file" class="open-submission"
-                  :to="{ query: { submission_id: version, file_id: file } }"
+                  :to="{ query: { ...baseQuery, submission_id: version, file_id: file } }"
                   @click="expanded = false">打开评审</RouterLink>
       <button v-else type="button" disabled>打开评审</button>
       <div v-if="error" role="alert">

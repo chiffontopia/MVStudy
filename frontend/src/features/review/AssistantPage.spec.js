@@ -180,7 +180,7 @@ it('独立入口拒绝学生拼接作业编号，返回后仍在当前入口', a
   expect(calls('submissions')).toHaveLength(0)
   await page.get('.notice a').trigger('click')
   await flushPromises()
-  expect(router.currentRoute.value.fullPath).toBe('/assistant')
+  expect(router.currentRoute.value.fullPath).toBe('/assistant?tab=review')
   expect(page.get('.editor textarea').isVisible()).toBe(true)
 })
 
