@@ -95,14 +95,38 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
         raise DuplicateTurn(None) from None
 
 
-def is_streaming(factory, message_id):
+def turn_status(factory, message_id):
     with factory() as session:
-        return session.scalar(select(Message.status).where(Message.message_id == message_id)) == "streaming"
+        return session.scalar(select(Message.status).where(Message.message_id == message_id))
 
 
-def finish_turn(factory, message_id, status, content=""):
+def append_delta(factory, message_id, text):
     with factory.begin() as session:
         result = session.execute(update(Message).where(
             Message.message_id == message_id, Message.status == "streaming",
-        ).values(status=status, content=content, updated_at=func.now()))
+        ).values(content=Message.content + text, updated_at=func.now()))
         return result.rowcount == 1
+
+
+def finish_turn(factory, message_id, status):
+    with factory.begin() as session:
+        changed = session.scalar(update(Message).where(
+            Message.message_id == message_id, Message.status == "streaming",
+        ).values(status=status, updated_at=func.now()).returning(Message.status))
+        return changed or session.scalar(select(Message.status).where(Message.message_id == message_id))
+
+
+def stop_turn(factory, owner_id, turn_id):
+    with factory.begin() as session:
+        result = session.execute(select(
+            Message, Message.created_at <= func.now() - timedelta(seconds=TURN_TIMEOUT),
+        ).join(Conversation).where(
+            Conversation.owner_id == owner_id, Message.turn_id == turn_id, Message.role == "assistant",
+        ).with_for_update(of=Message)).one_or_none()
+        if result is None:
+            raise AssistantError("not_found", "回合不存在。", 404)
+        row, expired = result
+        if row.status == "streaming":
+            row.status, row.updated_at = ("failed" if expired else "stopped"), func.now()
+        return {"status": row.status, "conversation_id": row.conversation_id, "turn_id": turn_id,
+                "message_id": row.message_id}

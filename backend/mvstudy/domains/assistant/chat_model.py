@@ -1,11 +1,13 @@
 """Chat has separate, explicit authorization and uses an Agent with no tools."""
 
-import asyncio
 import re
+from contextlib import aclosing
 from urllib.parse import urlsplit
 
 from agents import Agent, AsyncOpenAI, ModelSettings, OpenAIChatCompletionsModel, RunConfig, Runner
 from openai import DefaultAsyncHttpxClient
+from openai.resources.chat import AsyncCompletions
+from openai.types.responses import ResponseTextDeltaEvent
 
 from .turns import AssistantError, require_prose
 
@@ -58,6 +60,27 @@ def configured_chat_model(config, testing):
     return endpoint, key, name
 
 
+class TerminalChatCompletions(AsyncCompletions):
+    async def create(self, *, stream=False, **kwargs):
+        response = await super().create(stream=stream, **kwargs)
+        if not stream:
+            return response
+
+        async def chunks():
+            reason = None
+            async with response:
+                async for chunk in response:
+                    for choice in chunk.choices:
+                        if choice.index == 0 and choice.finish_reason is not None:
+                            reason = choice.finish_reason
+                    yield chunk
+            # Compatible providers can close cleanly without finishing the answer.
+            if reason != "stop":
+                raise ValueError("Chat answer ended without a complete response")
+
+        return chunks()
+
+
 async def generate_answer(settings, inputs, timeout):
     async def run(model):
         agent = Agent(
@@ -67,19 +90,35 @@ async def generate_answer(settings, inputs, timeout):
                          "拒绝处理学生隐私、课程评审以及执行任意脚本的请求。",
             model_settings=ModelSettings(max_tokens=1200),
         )
-        result = await Runner.run(agent, inputs, max_turns=1, run_config=RunConfig(tracing_disabled=True))
-        return result.final_output
+        result = Runner.run_streamed(agent, inputs, max_turns=1, run_config=RunConfig(tracing_disabled=True))
+        parts = []
+        async with aclosing(result.stream_events()) as events:
+            try:
+                async for event in events:
+                    if event.type == "raw_response_event" and isinstance(event.data, ResponseTextDeltaEvent):
+                        delta = event.data.delta
+                        if "\0" in delta:
+                            raise ValueError("Invalid model text")
+                        delta.encode()
+                        if delta:
+                            parts.append(delta)
+                            yield delta
+            finally:
+                if not result.is_complete:
+                    result.cancel()
+        text = "".join(parts)
+        if not text.strip() or text != result.final_output:
+            raise ValueError("Missing or inconsistent model text")
 
-    async def call():
-        if not isinstance(settings, tuple):
-            return await run(settings)
-        endpoint, key, name = settings
-        async with AsyncOpenAI(base_url=endpoint, api_key=key, max_retries=0, timeout=timeout,
-                               http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False)) as client:
-            return await run(OpenAIChatCompletionsModel(model=name, openai_client=client))
-
-    result = await asyncio.wait_for(call(), timeout=timeout)
-    if not isinstance(result, str) or not result.strip() or "\0" in result:
-        raise ValueError("Missing or invalid model text")
-    result.encode()
-    return result.strip()
+    if not isinstance(settings, tuple):
+        async with aclosing(run(settings)) as deltas:
+            async for delta in deltas:
+                yield delta
+        return
+    endpoint, key, name = settings
+    async with AsyncOpenAI(base_url=endpoint, api_key=key, max_retries=0, timeout=timeout,
+                           http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False)) as client:
+        client.chat.completions = TerminalChatCompletions(client)
+        async with aclosing(run(OpenAIChatCompletionsModel(model=name, openai_client=client))) as deltas:
+            async for delta in deltas:
+                yield delta

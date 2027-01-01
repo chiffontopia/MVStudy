@@ -1,17 +1,17 @@
 """G2/G3 through the formal Flask app, Bearer login and an isolated PostgreSQL schema."""
 
+import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
 from uuid import uuid4
 
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
-from agents import Model, ModelResponse
-from agents.usage import Usage
-from openai.types.responses import ResponseOutputMessage, ResponseOutputText
+from agents import Model
+from openai.types.responses import Response, ResponseCompletedEvent, ResponseOutputMessage, ResponseOutputText, ResponseTextDeltaEvent
 from sqlalchemy import text
 
 from mvstudy.app import create_app
@@ -51,6 +51,8 @@ def test_opening_empty_chat_requires_login_and_does_not_create_history(app, alic
 def frames(response):
     events = []
     for block in response.get_data(as_text=True).strip().split("\n\n"):
+        if block.startswith(":"):
+            continue
         name, data = block.splitlines()
         events.append((name.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
     return events
@@ -60,19 +62,36 @@ class FixedModel(Model):
     def __init__(self):
         self.inputs = []
         self.fail = False
+        self.pause = False
+        self.cancelled = Event()
+        self.release = None
 
     async def get_response(self, *args, **kwargs):
-        self.inputs.append(kwargs["input"])
+        raise AssertionError("G3 must stream from the model")
+
+    async def stream_response(self, *args, **kwargs):
+        self.inputs.append(args[1])
         if self.fail:
             raise RuntimeError("private upstream error")
+        answer = "弱边要跟强边连通。"
+        yield ResponseTextDeltaEvent(type="response.output_text.delta", delta=answer, sequence_number=0,
+                                     item_id="fixed", output_index=0, content_index=0, logprobs=[])
+        if self.pause:
+            try:
+                await asyncio.sleep(90)
+            finally:
+                self.cancelled.set()
+        if self.release is not None:
+            while not self.release.is_set():
+                await asyncio.sleep(.01)
         output = [ResponseOutputMessage(
             id="fixed", role="assistant", type="message", status="completed",
-            content=[ResponseOutputText(type="output_text", text="弱边要跟强边连通。", annotations=[])],
+            content=[ResponseOutputText(type="output_text", text=answer, annotations=[])],
         )]
-        return ModelResponse(output=output, usage=Usage(), response_id="fixed")
-
-    def stream_response(self, *args, **kwargs):
-        raise AssertionError("35 delivers a single final text segment")
+        yield ResponseCompletedEvent(type="response.completed", sequence_number=1,
+                                     response=Response(id="fixed", object="response", created_at=1,
+                                                       model="fixture", output=output, parallel_tool_calls=False,
+                                                       tool_choice="none", tools=[], status="completed"))
 
 
 @pytest.fixture
@@ -80,6 +99,78 @@ def model(app):
     fixed = FixedModel()
     app.config["ASSISTANT_CHAT_TEST_MODEL"] = fixed
     return fixed
+
+
+@pytest.mark.parametrize("disconnect", [False, True], ids=["stop", "disconnect"])
+def test_stop_or_disconnect_cancels_silent_model_and_keeps_only_saved_partial(app, alice, model, disconnect):
+    client = app.test_client()
+    bob = login(client, "s02")
+    turn = uuid4().hex
+    stop = f"/api/assistant/turns/{turn}/stop"
+    model.pause = True
+    stream = client.post(CHAT, headers=alice, json={"turn_id": turn, "message": "解释双阈值。"}, buffered=False)
+    try:
+        source = iter(stream.response)
+        started = json.loads(next(source).decode().splitlines()[1][6:])
+        assert next(source).decode().startswith("event: message.delta")
+        assert client.post(stop).status_code == 401
+        assert client.post(stop, headers=bob).status_code == 404
+        if disconnect:
+            stream.close()
+        else:
+            assert client.post(stop, headers=alice).json["status"] == "stopped"
+            [(name, ended)] = frames(stream)
+            assert (name, ended["status"]) == ("turn.completed", "stopped")
+        assert model.cancelled.wait(1)
+        path = HISTORY + "/" + started["conversation_id"]
+        saved = client.get(path, headers=alice).json["messages"][-1]
+        assert (saved["status"], saved["content"]) == ("stopped", "弱边要跟强边连通。")
+        assert client.post(stop, headers=alice).json["status"] == "stopped"
+
+        model.pause = False
+        next_turn = uuid4().hex
+        response = client.post(CHAT, headers=alice, json={
+            "turn_id": next_turn, "message": "什么是强边？", "conversation_id": started["conversation_id"],
+        })
+        assert frames(response)[-1][1]["status"] == "completed"
+        assert model.inputs[-1] == [{"role": "user", "content": "什么是强边？"}]
+        assert client.post(f"/api/assistant/turns/{next_turn}/stop", headers=alice).json["status"] == "completed"
+        assert client.get(path, headers=alice).json["messages"][-1]["status"] == "completed"
+    finally:
+        stream.close()
+
+
+def test_stop_racing_completion_returns_the_one_persisted_terminal_status(app, alice, model):
+    model.release = Event()
+    first_delta = Event()
+    turn_id = uuid4().hex
+
+    def consume():
+        stream = app.test_client().post(CHAT, headers=alice, json={
+            "turn_id": turn_id, "message": "为什么用双阈值？",
+        }, buffered=False)
+        try:
+            source = iter(stream.response)
+            next(source)
+            assert next(source).decode().startswith("event: message.delta")
+            first_delta.set()
+            return frames(stream)
+        finally:
+            stream.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        streamed = pool.submit(consume)
+        try:
+            assert first_delta.wait(5)
+            stopped = pool.submit(app.test_client().post, f"/api/assistant/turns/{turn_id}/stop", headers=alice)
+        finally:
+            model.release.set()
+        [(name, terminal)] = streamed.result(timeout=5)
+        persisted = stopped.result(timeout=5)
+    assert name == "turn.completed"
+    assert persisted.json["status"] == terminal["status"]
+    saved = app.test_client().get(HISTORY + "/" + terminal["conversation_id"], headers=alice).json["messages"][-1]
+    assert (saved["status"], saved["content"]) == (terminal["status"], "弱边要跟强边连通。")
 
 
 def test_first_question_is_saved_before_answer_and_next_turn_uses_prior_pair(app, alice, model):
@@ -262,24 +353,31 @@ def test_chat_migration_has_one_head_and_preserves_existing_data(tmp_path_factor
         finally:
             app.extensions["engine"].dispose()
 
-def test_enabled_chat_uses_only_its_configured_local_fixture_transport(app, alice):
+@pytest.mark.parametrize("truncated", [False, True], ids=["completed", "upstream-eof"])
+def test_enabled_chat_uses_only_its_configured_local_fixture_transport(app, alice, truncated):
     calls = []
+    finish = Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             calls.append((self.path, self.headers["Authorization"],
                           json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            self.wfile.write(json.dumps({
-                "id": "local-test", "object": "chat.completion", "created": 1, "model": "local-fixture",
-                "choices": [{"index": 0, "finish_reason": "stop", "message": {
-                    "role": "assistant", "content": "高阈值选出强边。",
-                }}],
-            }).encode())
+            def chunk(delta, reason=None):
+                self.wfile.write(("data: " + json.dumps({
+                    "id": "local-test", "object": "chat.completion.chunk", "created": 1, "model": "local-fixture",
+                    "choices": [{"index": 0, "finish_reason": reason, "delta": delta}],
+                }) + "\n\n").encode())
+                self.wfile.flush()
+            chunk({"role": "assistant", "content": "高阈值"})
+            if finish.wait(8) and not truncated:
+                chunk({"content": "选出强边。"})
+                chunk({}, "stop")
+                self.wfile.write(b"data: [DONE]\n\n")
 
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -287,14 +385,34 @@ def test_enabled_chat_uses_only_its_configured_local_fixture_transport(app, alic
                               ASSISTANT_CHAT_MODEL="local-fixture",
                               ASSISTANT_CHAT_API_ENDPOINT=f"http://127.0.0.1:{server.server_port}/v1")
             question = "高阈值做什么？"
-            answer = frames(app.test_client().post(CHAT, headers=alice, json={
+            client = app.test_client()
+            response = client.post(CHAT, headers=alice, json={
                 "turn_id": str(uuid4()), "message": question,
-            }))
-            assert answer[-1][0] == "turn.completed"
-            assert answer[-2][1]["text"] == "高阈值选出强边。"
+            }, buffered=False)
+            stream = iter(response.response)
+            try:
+                started = json.loads(next(stream).decode().splitlines()[1][6:])
+                delta = next(stream).decode()
+                assert delta.startswith("event: message.delta")
+                assert json.loads(delta.splitlines()[1][6:])["text"] == "高阈值"
+                saved = client.get(HISTORY + "/" + started["conversation_id"], headers=alice).json["messages"]
+                assert (saved[-1]["status"], saved[-1]["content"]) == ("streaming", "高阈值")
+                finish.set()
+                answer = frames(response)
+                assert answer[-1][0] == ("turn.failed" if truncated else "turn.completed")
+                if not truncated:
+                    assert answer[-2][1]["text"] == "选出强边。"
+                saved = client.get(HISTORY + "/" + started["conversation_id"], headers=alice).json["messages"]
+                assert (saved[-1]["status"], saved[-1]["content"]) == (
+                    ("failed", "高阈值") if truncated else ("completed", "高阈值选出强边。")
+                )
+            finally:
+                finish.set()
+                response.close()
             (path, auth, request), = calls
             assert (path, auth, request["model"]) == ("/v1/chat/completions", "Bearer fixture-only", "local-fixture")
             assert request["messages"][1:] == [{"role": "user", "content": question}]
+            assert request["stream"] is True
             assert not request.get("tools")
             assert "u-s01" not in json.dumps(request)
         finally:

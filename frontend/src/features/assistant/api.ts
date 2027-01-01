@@ -6,8 +6,9 @@ export type Conversation = {
   updated_at: string;
 };
 
-type Message = {
+export type Message = {
   message_id: string;
+  turn_id: string;
   role: "user" | "assistant";
   content: string;
   status: "streaming" | "completed" | "stopped" | "failed";
@@ -51,10 +52,19 @@ export async function deleteConversation(id: string, signal: AbortSignal) {
   await request(conversation(id), { signal, method: "DELETE" });
 }
 
+export async function stopTurn(id: string, signal: AbortSignal): Promise<{ status: Exclude<Message["status"], "streaming"> }> {
+  return (await request("/turns/" + encodeURIComponent(id) + "/stop", { signal, method: "POST" })).json();
+}
+
+type TurnEvent =
+  | { type: "started"; conversation: string; messageId: string }
+  | { type: "delta"; text: string }
+  | { type: "completed"; status: "completed" | "stopped" };
+
 export async function streamTurn(
   input: { turn_id: string; message: string; conversation_id?: string },
   signal: AbortSignal,
-  onStarted: (id: string) => void,
+  onEvent: (event: TurnEvent) => void,
 ) {
   const response = await request("/chat", {
     signal, method: "POST", body: JSON.stringify(input), headers: { Accept: "text/event-stream" },
@@ -66,10 +76,12 @@ export async function streamTurn(
   const decoder = new TextDecoder();
   let pending = "";
   let conversation: string | undefined;
+  let messageId: string | undefined;
+  let sequence = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done || signal.aborted) break;
       pending += decoder.decode(value, { stream: true });
       pending = pending.replace(/\r\n/g, "\n");
       let end: number;
@@ -80,18 +92,30 @@ export async function streamTurn(
         const data = lines.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
         if (!data) continue;
         const payload = JSON.parse(data);
-        if (payload.turn_id !== input.turn_id) continue;
-        const id: unknown = payload.conversation_id;
-        if (event === "turn.started" && !conversation && typeof id === "string" && id) {
-          conversation = id;
-          onStarted(id);
+        if (!payload || payload.turn_id !== input.turn_id || !Number.isSafeInteger(payload.seq)
+            || payload.seq <= sequence || typeof payload.conversation_id !== "string" || !payload.conversation_id
+            || typeof payload.message_id !== "string" || !payload.message_id) continue;
+        if (event === "turn.started" && !conversation) {
+          if (input.conversation_id && input.conversation_id !== payload.conversation_id) continue;
+          conversation = payload.conversation_id;
+          messageId = payload.message_id;
+          sequence = payload.seq;
+          onEvent({ type: "started", conversation: payload.conversation_id, messageId: payload.message_id });
+          continue;
         }
-        if (!conversation || id !== conversation) continue;
-        if (event === "turn.failed") throw new ChatError(payload.message, conversation);
-        if (event === "turn.completed") return;
+        if (!conversation || payload.conversation_id !== conversation || payload.message_id !== messageId) continue;
+        sequence = payload.seq;
+        if (event === "message.delta" && typeof payload.text === "string") {
+          onEvent({ type: "delta", text: payload.text });
+        } else if (event === "turn.failed") {
+          throw new ChatError(payload.message || "回答未完成。", conversation);
+        } else if (event === "turn.completed" && (payload.status === "completed" || payload.status === "stopped")) {
+          onEvent({ type: "completed", status: payload.status });
+          return;
+        }
       }
     }
-    throw new ChatError("连接已中断，请从历史确认发送结果。");
+    throw new ChatError("连接已中断，可重新打开会话查看已保存的回答。", conversation);
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
