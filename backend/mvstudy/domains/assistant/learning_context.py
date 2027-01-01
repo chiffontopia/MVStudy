@@ -143,4 +143,3 @@ async def refresh_summary(factory, owner_id, conversation_id, message_id, contex
     except Exception as error:
         log.warning("聊天摘要未更新 (%s)", type(error).__name__)
     return summary
-
