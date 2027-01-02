@@ -2,19 +2,13 @@
 import { computed, ref } from "vue";
 import { RouterLink } from "vue-router";
 import { currentActor } from "../platform";
+import { visibleAssistantTools } from "../review";
 
 defineProps<{ chat?: string }>();
 
 const trigger = ref<HTMLButtonElement>();
 const panel = ref<HTMLDialogElement>();
-const canAnalyze = computed(() => currentActor.value?.permissions.includes("analytics.read")
-  && ["teacher", "admin"].includes(currentActor.value.role_id));
-const tools = [
-  { tab: "ask", label: "课程问答" },
-  { tab: "run", label: "算法运行" },
-  { tab: "review", label: "代码评审" },
-  { tab: "stats", label: "班级学情" },
-];
+const tools = computed(() => visibleAssistantTools(currentActor.value));
 </script>
 
 <template>
@@ -26,7 +20,7 @@ const tools = [
       <button class="mv-btn" type="button" autofocus @click="panel?.close()">关闭</button>
     </header>
     <nav aria-label="助教工具">
-      <RouterLink v-for="{ tab, label } in tools.filter(tool => tool.tab !== 'stats' || canAnalyze)" :key="tab"
+      <RouterLink v-for="{ key: tab, label } in tools" :key="tab"
                   class="mv-btn" :to="{ path: '/assistant', query: { tab, chat } }">{{ label }}</RouterLink>
     </nav>
   </dialog>

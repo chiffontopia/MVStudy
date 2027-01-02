@@ -1,58 +1,27 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { fetchOutput, getRun, type Run } from "../experiments";
+import { fetchOutput, RunResultImage, runStatusText, useRunResult } from "../experiments";
 import { measure, type Measurement, type RunTarget } from "./api";
 import RunMeasurement from "./RunMeasurement.vue";
 
 const props = defineProps<{ target: RunTarget; conversationId: string; canRerun: boolean; canAnalyze: boolean;
   comparisonSlot?: string; canPickComparison?: boolean }>();
 defineEmits<{ rerun: []; analyze: []; pickComparison: [item: Measurement] }>();
-const run = ref<Run>();
+const { run, error, previews, load } = useRunResult({ interval: 1000, errorText: "无法读取运行状态。" });
 const measurement = ref<Measurement>();
 const measurementError = ref("");
 const measureAgain = ref(0);
-const error = ref("");
-const previews = ref<Record<string, string>>({});
 const downloadError = ref("");
 const reload = ref(0);
-const statusText = { queued: "排队中", running: "运行中", succeeded: "已完成", failed: "失败" };
 let view: AbortSignal;
 const timeout = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
 
 watch([() => props.target.run_id, reload], ([runId], _, onCleanup) => {
   const controller = new AbortController();
-  const { signal } = controller;
-  view = signal;
-  let timer: number | undefined;
-  run.value = undefined;
-  error.value = downloadError.value = "";
-  const blobs: Record<string, string> = {};
-  previews.value = blobs;
-  onCleanup(() => {
-    controller.abort();
-    window.clearTimeout(timer);
-    Object.values(blobs).forEach(url => URL.revokeObjectURL(url));
-  });
-
-  async function poll() {
-    try {
-      const result = await getRun(runId, timeout(signal));
-      if (signal.aborted) return;
-      run.value = result;
-      if (result.status === "queued" || result.status === "running") {
-        timer = window.setTimeout(poll, 1000);
-      } else if (result.status === "succeeded") {
-        for (const { file_id } of result.outputs) {
-          const png = await fetchOutput(runId, file_id, timeout(signal));
-          if (signal.aborted) return;
-          previews.value[file_id] = URL.createObjectURL(png);
-        }
-      }
-    } catch (failure) {
-      if (!signal.aborted) error.value = failure instanceof Error ? failure.message : "无法读取运行状态。";
-    }
-  }
-  void poll();
+  view = controller.signal;
+  downloadError.value = "";
+  onCleanup(() => controller.abort());
+  load(runId);
 }, { immediate: true });
 
 watch([() => props.conversationId, () => props.target.run_id, () => props.target.receipt, () => run.value?.status, measureAgain],
@@ -91,16 +60,14 @@ async function download(fileId: string) {
 
 <template>
   <section :id="'result-' + target.run_id" class="run-card" aria-label="实验运行">
-    <header><h3>实验运行</h3><span class="status" role="status" :data-status="run?.status">{{ run ? statusText[run.status] : error ? '状态不可用' : '查询状态…' }}</span></header>
+    <header><h3>实验运行</h3><span class="status" role="status" :data-status="run?.status">{{ run ? runStatusText[run.status] : error ? '状态不可用' : '查询状态…' }}</span></header>
     <code>{{ target.run_id }}</code>
     <p v-if="run?.error" role="alert">{{ run.error.message }} <small>（{{ run.error.code }}）</small></p>
-    <figure v-for="output in run?.outputs" :key="output.file_id">
-      <img v-if="previews[output.file_id]" :src="previews[output.file_id]" :alt="output.label + '运行结果'">
-      <figcaption>
-        <span>{{ output.label }}</span>
-        <button type="button" class="mv-btn" @click="download(output.file_id)">下载 PNG</button>
-      </figcaption>
-    </figure>
+    <RunResultImage v-for="output in run?.outputs" :key="output.file_id"
+                    :src="previews[output.file_id]" :alt="output.label + '运行结果'">
+      <span>{{ output.label }}</span>
+      <button type="button" class="mv-btn" @click="download(output.file_id)">下载 PNG</button>
+    </RunResultImage>
     <RunMeasurement v-if="measurement" :result="measurement" />
     <div v-if="measurementError" class="actions">
       <p role="alert">{{ measurementError }}</p>
@@ -122,14 +89,14 @@ async function download(fileId: string) {
 
 <style scoped>
 .run-card { display: grid; gap: 8px; margin-top: 9px; padding: 12px; border: 1px solid var(--edge); border-radius: 9px; background: #fafcff; min-width: 0; }
-header, figcaption, .actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+header, figure :deep(figcaption), .actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 h3 { font-size: 15px; }
 .status { font-size: 13px; color: var(--muted); }
 .status[data-status="succeeded"] { color: #16614f; }
 .status[data-status="failed"], [role="alert"] { color: var(--danger); }
 code { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 figure { margin: 0; }
-figure img { display: block; width: min(100%, 316px); max-height: 240px; object-fit: contain; border-radius: 6px; background: #18202c; }
-figcaption { margin-top: 4px; font-size: 13px; }
+figure :deep(img) { display: block; width: min(100%, 316px); max-height: 240px; object-fit: contain; border-radius: 6px; background: #18202c; }
+figure :deep(figcaption) { margin-top: 4px; font-size: 13px; }
 .mv-btn { min-height: 34px; padding: 5px 9px; }
 </style>

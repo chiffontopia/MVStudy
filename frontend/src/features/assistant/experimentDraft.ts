@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { readCase, type CaseMaterial } from "../cases";
-import { fetchInput, listAlgorithms, type Algorithm, type Catalog, type ParamValue } from "../experiments";
+import { fetchInput, firstParamConstraint, listAlgorithms, type Algorithm, type Catalog, type ParamValue } from "../experiments";
 import { prepareInput, type CaseSelection, type DraftProposal, type DraftSnapshot, type ExperimentInput, type RunSelection } from "./api";
 
 export type Draft = {
@@ -39,15 +39,7 @@ export function invalidParameter(draft: Draft): { field: string; text: string } 
       return { field: name, text: `请检查${label}。` };
     }
   }
-  if ("low" in rules && "high" in rules && Number(draft.params.low) >= Number(draft.params.high)) {
-    return { field: "high", text: "高阈值必须大于低阈值。" };
-  }
-  if ("hue_min" in rules && Number(draft.params.hue_min) > Number(draft.params.hue_max)) {
-    return { field: "hue_min", text: "色相下限不能大于上限。" };
-  }
-  for (const field of ["filter_size", "kernel_size"]) {
-    if (field in rules && Number(draft.params[field]) % 2 === 0) return { field, text: "核尺寸必须是奇数。" };
-  }
+  return firstParamConstraint(draft.algorithm, draft.params);
 }
 
 /** 42 的输入：只从当前卡片构造，不从消息正文或旧回执取值。 */

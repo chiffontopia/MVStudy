@@ -4,9 +4,11 @@ import { RouterLink, useRoute } from 'vue-router'
 import { caseFilters, readMaterial } from '../cases'
 import { currentActor } from '../platform'
 import {
-  fetchInput, fetchOutput, getRun, listAlgorithms, registerLocalImage, submitRun,
-  type Algorithm, type Catalog, type ParamValue, type Run,
+  fetchInput, listAlgorithms, registerLocalImage, submitRun,
+  type Algorithm, type Catalog, type ParamValue,
 } from './api'
+import RunResultImage from './RunResultImage.vue'
+import { runStatusText, useRunResult } from './runResult'
 
 const route = useRoute()
 const caseId = computed(() => String(route.params.caseId ?? ''))
@@ -34,27 +36,20 @@ const params = ref<Record<string, ParamValue>>({})
 const image = ref<File | null>(null)
 const fileId = ref('')
 const preview = ref('')
-const run = ref<Run | null>(null)
-const resultBlob = ref('')
-const busy = ref(false)
+const result = useRunResult({ interval: 650, firstOutput: true, errorText: '查询状态失败' })
+const { run, error: queryError } = result
+const resultBlob = computed(() => result.previews.value[run.value?.outputs[0]?.file_id ?? ''])
+const submitting = ref(false)
+const busy = computed(() => submitting.value || result.reading.value)
 const error = ref('')
-const retryId = ref('')
-const statusText = computed(() => {
-  const labels = { queued: '排队中', running: '运行中', succeeded: '已完成', failed: '失败' }
-  return run.value ? labels[run.value.status] : busy.value ? '连接中' : '未开始'
-})
-let timer: number | undefined
+const statusText = computed(() => run.value ? runStatusText[run.value.status] : busy.value ? '连接中' : '未开始')
 let context = 0
 
 function clearRun() {
   context++
-  window.clearTimeout(timer)
-  busy.value = false
-  run.value = null
+  submitting.value = false
   error.value = ''
-  retryId.value = ''
-  if (resultBlob.value) URL.revokeObjectURL(resultBlob.value)
-  resultBlob.value = ''
+  result.clear()
 }
 
 function setImage(file: File | null) {
@@ -92,7 +87,7 @@ watch([scope, () => route.query.sample], async () => {
     if (previous?.scope === scope.value) {
       choose(previous.algorithm)
       if (selected.value) params.value = previous.params
-      void poll(previous.runId, context)
+      result.load(previous.runId)
       if (previous.fileId) {
         const original = await fetchInput(previous.fileId)
         if (active !== context) return
@@ -134,7 +129,7 @@ async function start() {
   clearRun()
   const active = context
   const requested = { ...params.value }
-  busy.value = true
+  submitting.value = true
   try {
     if (!fileId.value && image.value) {
       const uploaded = await registerLocalImage(image.value)
@@ -147,42 +142,17 @@ async function start() {
       input_file_id: fileId.value, params: requested,
     })
     if (active !== context) return
-    run.value = { run_id, status: 'queued', outputs: [], elapsed_ms: null, error: null }
     const experiment = {
       scope: scope.value, algorithm: selectedId.value, runId: run_id, fileId: fileId.value, params: requested,
     }
     window.history.replaceState({ ...window.history.state, experiment }, '')
-    void poll(run_id, active)
+    result.load(run_id, { run_id, status: 'queued', outputs: [], elapsed_ms: null, error: null })
   } catch (e) {
     if (active !== context) return
     error.value = e instanceof Error ? e.message : '提交失败'
-    busy.value = false
+  } finally {
+    if (active === context) submitting.value = false
   }
-}
-
-async function poll(runId: string, active: number) {
-  error.value = ''
-  retryId.value = ''
-  busy.value = true
-  try {
-    const latest = await getRun(runId)
-    if (active !== context) return
-    run.value = latest
-    if (latest.status === 'queued' || latest.status === 'running') {
-      timer = window.setTimeout(() => poll(runId, active), 650)
-      return
-    }
-    if (latest.status === 'succeeded' && latest.outputs[0]) {
-      const blob = await fetchOutput(runId, latest.outputs[0].file_id)
-      if (active !== context) return
-      resultBlob.value = URL.createObjectURL(blob)
-    }
-  } catch (e) {
-    if (active !== context) return
-    retryId.value = runId
-    error.value = e instanceof Error ? e.message : '查询状态失败'
-  }
-  busy.value = false
 }
 </script>
 
@@ -194,9 +164,9 @@ async function poll(runId: string, active: number) {
       <span class="case">{{ caseId }} · 第 {{ version }} 版</span>
     </header>
 
-    <div v-if="error" class="notice error" role="alert">
-      {{ error }}
-      <button v-if="retryId" type="button" @click="poll(retryId, context)">重新查询</button>
+    <div v-if="error || queryError" class="notice error" role="alert">
+      {{ error || queryError }}
+      <button v-if="queryError" type="button" @click="result.retry()">重新查询</button>
     </div>
     <p v-if="catalogLoading">正在加载算法…</p>
     <p v-else-if="!error && !catalog.items.length && !catalog.unavailable?.length" class="notice">
@@ -259,14 +229,11 @@ async function poll(runId: string, active: number) {
           <span :class="['status', run?.status]" role="status">{{ statusText }}</span>
         </div>
         <div v-if="resultBlob && run" class="result">
-          <figure v-if="preview"><img :src="preview" alt="原图" /><figcaption>原始图像</figcaption></figure>
-          <figure>
-            <img :src="resultBlob" alt="结果" />
-            <figcaption>{{ run.outputs[0]?.label }}</figcaption>
-          </figure>
+          <RunResultImage v-if="preview" :src="preview" alt="原图">原始图像</RunResultImage>
+          <RunResultImage :src="resultBlob" alt="结果">{{ run.outputs[0]?.label }}</RunResultImage>
         </div>
         <div v-else-if="run?.error" class="notice error" role="alert">{{ run.error.message }}</div>
-        <div v-else-if="!retryId" class="empty">
+        <div v-else-if="!queryError" class="empty">
           <template v-if="run?.status === 'queued'">已加入队列，等待执行。刷新页面可继续查看。</template>
           <template v-else-if="busy">{{ run ? '正在处理图片…' : '正在连接实验服务…' }}</template>
           <template v-else>选择图片并运行算法后，结果会显示在这里。</template>
@@ -292,7 +259,7 @@ header, .result-title, .meta { display: flex; flex-wrap: wrap; align-items: cent
 header { margin: 10px 0 20px; }
 h1, h2, figure { margin: 0; }
 h2 { font-size: 17px; }
-.case, .meta, small, figcaption, .empty { color: #586b81; }
+.case, .meta, small, .result :deep(figcaption), .empty { color: #586b81; }
 .case { font-size: 14px; overflow-wrap: anywhere; }
 .grid { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 20px; align-items: start; }
 .drop { position: relative; display: grid; place-items: center; align-content: center; gap: 8px; margin-top: 14px; padding: 10px;
@@ -300,7 +267,7 @@ h2 { font-size: 17px; }
 .drop:focus-within { outline: 2px solid #2563eb; outline-offset: 3px; }
 .drop input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .drop img { width: 100%; height: 156px; object-fit: contain; border-radius: 9px; }
-img { image-rendering: pixelated; }
+img, .result :deep(img) { image-rendering: pixelated; }
 .field { display: grid; gap: 6px; margin: 16px 0; font-size: 14px; }
 .field > span, .result-title, .meta, .toggle { display: flex; justify-content: space-between; align-items: center; }
 .field small { font-size: 13px; }
@@ -316,8 +283,8 @@ img { image-rendering: pixelated; }
 .failed, .notice.error { background: #fff0ef; color: #ae2424; }
 .result { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 22px; }
 figure { flex: 1 1 200px; min-width: 0; }
-figcaption { margin-top: 8px; font-size: 14px; text-align: center; }
-.result img { display: block; width: 100%; height: 280px; object-fit: contain; background: #f5f7fa; border-radius: 8px; }
+.result :deep(figcaption) { margin-top: 8px; font-size: 14px; text-align: center; }
+.result :deep(img) { display: block; width: 100%; height: 280px; object-fit: contain; background: #f5f7fa; border-radius: 8px; }
 .empty { min-height: 270px; padding: 16px; display: grid; place-items: center; text-align: center; font-size: 14px; }
 .notice { padding: 12px 14px; border-radius: 8px; font-size: 14px; margin: 12px 0; background: #fff5df; color: #8a480f; }
 .meta { margin-top: 22px; border-top: 1px solid #e4eaf2; padding-top: 16px; font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
@@ -325,6 +292,6 @@ figcaption { margin-top: 8px; font-size: 14px; text-align: center; }
 @media (max-width: 850px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
   .empty { min-height: 120px; }
-  .result img { height: 210px; }
+  .result :deep(img) { height: 210px; }
 }
 </style>

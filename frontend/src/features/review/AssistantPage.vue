@@ -4,6 +4,7 @@ import { RouterLink, useRoute, useRouter, type LocationQueryRaw } from 'vue-rout
 import { currentActor } from '../platform'
 import { listCases, type CaseListItem } from '../cases'
 import { assistantFailure, checkHealth } from './api'
+import { canReadAssistantAnalytics, visibleAssistantTools, type AssistantTool as Tool } from './assistantTools'
 import CourseQuestion from './CourseQuestion.vue'
 import AssistantRun from './AssistantRun.vue'
 import ClassAnalytics from './ClassAnalytics.vue'
@@ -13,15 +14,8 @@ const router = useRouter()
 const route = useRoute()
 const actor = currentActor
 const canRead = computed(() => actor.value?.permissions.includes('case.read'))
-const canAnalyze = computed(() => actor.value?.permissions.includes('analytics.read')
-  && ['teacher', 'admin'].includes(actor.value.role_id))
-const tools = [
-  { key: 'ask', label: '课程问答', icon: 'M4 4h16v12H9l-5 4z M8 9h8 M8 12h4' },
-  { key: 'run', label: '算法运行', icon: 'M6 4v16l13-8z' },
-  { key: 'review', label: '代码评审', icon: 'M7 7l-5 5 5 5 M17 7l5 5-5 5 M14 4l-4 16' },
-  { key: 'stats', label: '班级学情', icon: 'M4 4v16h16 M9 15v-4 M14 15V5 M19 15V8' },
-] as const
-type Tool = typeof tools[number]['key']
+const canAnalyze = computed(() => canReadAssistantAnalytics(actor.value))
+const tools = computed(() => visibleAssistantTools(actor.value))
 const active = ref<Tool>('ask')
 const visited = ref(new Set<Tool>())
 function selectTool(key: Tool) {
@@ -74,7 +68,7 @@ watch(actor, () => {
 }, { immediate: true })
 
 watch([actor, () => route.query], ([, query]) => {
-  const selected = tools.find(t => t.key === query.tab && (t.key !== 'stats' || canAnalyze.value))
+  const selected = tools.value.find(t => t.key === query.tab)
   const review = 'submission_id' in query || 'file_id' in query
   open(review ? 'review' : selected?.key ?? 'ask')
 }, {immediate:true})
@@ -95,7 +89,7 @@ watch([actor, () => route.query], ([, query]) => {
         <slot name="heading-actions" />
       </div>
       <nav class="study-nav" aria-label="助教功能">
-        <button v-for="tool in tools.filter(t => t.key !== 'stats' || canAnalyze)" :key="tool.key"
+        <button v-for="tool in tools" :key="tool.key"
                 type="button" :aria-pressed="active === tool.key" @click="selectTool(tool.key)">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">

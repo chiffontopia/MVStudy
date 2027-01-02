@@ -247,15 +247,13 @@ async function refreshChat(chat: string, signal: AbortSignal, quiet = false) {
   }
 }
 
-watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([chat, caseId, version], previous) => {
-  if (previous?.[0] === "new" && sending.value && current.value?.conversation_id === chat) return;
+function resetConversation() {
   view.abort();
   view = new AbortController();
   current.value = undefined;
   loading.value = false;
   sending.value = false;
   stopping.value = false;
-  historyOpen.value = false;
   notice.value = draft.value = "";
   picks.value = [];
   liveCases.value = {};
@@ -270,6 +268,12 @@ watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([c
   edit.value = undefined;
   editing.value = false;
   attempt = undefined;
+}
+
+watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([chat, caseId, version], previous) => {
+  if (previous?.[0] === "new" && sending.value && current.value?.conversation_id === chat) return;
+  resetConversation();
+  historyOpen.value = false;
   if (chat !== "new") void refreshChat(chat, view.signal);
   else if (canReadCases.value) void preselect(caseId, version, view.signal);
 }, { immediate: true });
@@ -341,21 +345,7 @@ async function saveEdit() {
         items.value = items.value.filter(item => item.conversation_id !== saved.conversation_id);
         current.value = undefined;
         // A first turn may still be on the new route while it is rendering.
-        if (props.chat === "new") {
-          view = new AbortController();
-          sending.value = stopping.value = editing.value = false;
-          edit.value = undefined;
-          draft.value = "";
-          picks.value = [];
-          liveCases.value = {};
-          sources.value = {};
-          caseNotices.value = {};
-          toolProgress.value = {};
-          measurements.value = {};
-          clearComparison();
-          experiments.reset();
-          attempt = undefined;
-        }
+        if (props.chat === "new") resetConversation();
         await router.replace(link("new"));
       }
     }
