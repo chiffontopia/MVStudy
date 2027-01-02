@@ -15,8 +15,9 @@ from openai.types.responses import Response, ResponseCompletedEvent, ResponseOut
 from sqlalchemy import text
 
 from mvstudy.app import create_app
+from mvstudy.domains.experiments.worker import run_forever
 from mvstudy.domains.platform.seed import seed
-from test_experiment_runs import login, private_database
+from test_experiment_runs import enqueue, login, png, private_database, publish, upload
 
 
 CHAT = "/api/assistant/chat"
@@ -333,8 +334,7 @@ def test_two_overlapping_first_posts_cannot_generate_twice(app, alice, model):
 def test_chat_migration_has_one_head_and_preserves_existing_data(tmp_path_factory, from_baseline):
     with private_database(tmp_path_factory) as config:
         migrations = ScriptDirectory.from_config(config)
-        assert len(migrations.get_heads()) == 1
-        assert "0014_assistant_chat" in {revision.revision for revision in migrations.walk_revisions()}
+        assert migrations.get_heads() == ["0015_assistant_run_links"]
         app = create_app({"TESTING": True})
         try:
             client = app.test_client()
@@ -343,13 +343,39 @@ def test_chat_migration_has_one_head_and_preserves_existing_data(tmp_path_factor
                 with app.extensions["session_factory"]() as session:
                     seed(session)
                 alice = login(client, "s01")
+                teacher = login(client, "t01")
+                review = client.post("/api/reviews", headers=teacher, json={"source": "print(threshold)"})
+                assert review.status_code == 201 and review.json["findings"]
+                review_path = "/api/reviews/" + review.json["review_id"]
+                assert client.patch("/api/admin/roles/student", headers=login(client, "a01"),
+                                    json={"permissions": ["case.read", "submission.write", "run.create"]}).status_code == 200
                 before = client.get("/api/me", headers=alice).json
+                publish(client, teacher, "upgrade-lab", ["edge"])
+                assert run_forever(once=True) == 0
+                run = enqueue(client, alice, {
+                    "case_id": "upgrade-lab", "version": 1, "algorithm_id": "edge", "algorithm_version": "1",
+                    "input_file_id": upload(client, alice, png()), "params": {"low": 50, "high": 150},
+                })
+                assert run_forever(once=True) == 1
+                run_path = f"/api/runs/{run}"
+                old_run = client.get(run_path, headers=alice).json
+                assert old_run["status"] == "succeeded"
+                output_path = run_path + "/outputs/" + old_run["outputs"][0]["file_id"]
+                artifact = client.get(output_path, headers=alice)
+                assert artifact.status_code == 200 and artifact.data.startswith(b"\x89PNG")
             command.upgrade(config, "head")
             command.check(config)
             if from_baseline:
+                app.extensions["engine"].dispose()
+                app = create_app({"TESTING": True})
+                client = app.test_client()
                 renewed = login(client, "s01")
                 assert client.get("/api/me", headers=renewed).json == before
                 assert client.get(HISTORY, headers=renewed).json == {"items": []}
+                assert client.get(run_path, headers=renewed).json == old_run
+                recovered = client.get(output_path, headers=renewed)
+                assert recovered.status_code == 200 and recovered.data == artifact.data
+                assert client.get(review_path, headers=login(client, "t01")).json == review.json
         finally:
             app.extensions["engine"].dispose()
 

@@ -107,7 +107,7 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 
 ## 智能助教 P0 增量
 
-[独立 Spec](task-06-p0-spec.md) · [字段与事务](database.md#智能助教-p0-增量)。以下是 **6 号待实现** 的聊天契约，沿用本页 `/api`、Bearer、时间与错误约定。既有 G1 仍返回 JSON，显式工具无须会话或模型。新入口不循环调用 G1，不改其他域 HTTP 或事件口径。
+[独立 Spec](task-06-p0-spec.md) · [字段与事务](database.md#智能助教-p0-增量) · [本地验收](../backend/mvstudy/domains/assistant/README.md#本地六步验收46)。聊天契约沿用本页 `/api`、Bearer、时间与错误约定。既有 G1 仍返回 JSON，显式工具无须会话或模型。新入口不循环调用 G1，不改其他域 HTTP 或事件口径。
 
 ### G2 私有会话
 

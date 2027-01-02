@@ -1,4 +1,10 @@
-# 助教的五种工具与服务状态（G1、H1）
+# 智能助教
+
+登录打开 `/assistant` 即可进入聊天。会话只归本人；课程依据、实验必须确认的方案、真实产物和本地统计各有独立入口。[G2～G5 接口](../../../../docs/interfaces.md#智能助教-p0-增量) · [本地六步验收](#本地六步验收46) · [失败恢复与禁用](#失败恢复与禁用)。
+
+从聊天的「工具」菜单进入课程问答、运行、代码评审、班级学情。已有 `tab=ask/run/review/stats` 深链及独立 `/reviews` 保持原入口和权限；旧工具的显式操作不依赖聊天模型。
+
+## 助教的五种工具与服务状态（G1、H1）
 
 带登录后的 Bearer 凭证向 `POST /api/assistant/turns` 发送一句 `message`，把页面上选好的对象作为独立字段传入。例如，使用 2 号自制案例种子时：
 
@@ -162,3 +168,61 @@ node tests/assistant_citations.playwright.cjs http://127.0.0.1:19038 <截图目�
 ```
 
 浏览器检查不会调用真实模型；其中 60 秒超时场景使用正式时限。前置环境和 fixture 约定也可用于 46；综合验收需换成对应六步教学的固定上游。
+
+## 本地六步验收（46）
+
+用独立的 **PostgreSQL 16 库与私有文件卷**，不使用部署的业务库或供应方凭据。API 与 CPU worker 共用同一隔离库与卷。以下从仓库根执行；Python 3.12 环境安装 `backend/requirements.txt` 和[实验 worker 依赖](../experiments/COURSE_ALGORITHMS.md#启动)。`TEST_DATABASE_URL` 和旧 Task 09 用的 `TASK09_TEST_DATABASE_URL` 指向单独的可清理测试库，不指向浏览器正在用的库。
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path backend).Path
+# 先设本地专用 DATABASE_URL、FILE_STORAGE_DIR、JWT_SECRET；关闭 .env 自动导入。
+$env:PYTHON_DOTENV_DISABLED = "1"
+python -m alembic upgrade head
+python -m alembic heads
+python -m alembic check
+python -m mvstudy.domains.platform.seed
+python -m mvstudy.domains.cases.course_pack --owner u-t01
+npm.cmd ci --prefix frontend
+npm.cmd test --prefix frontend
+npm.cmd run build --prefix frontend
+python tools/check_layout.py
+```
+
+在隔离站点用种子管理员给「学生」角色增加 `run.create`，保留原权限。启动 `python -m mvstudy.domains.experiments.worker`，等到管理员健康检查显示 runner 正常。Web 使用正式 Flask 应用、[现行 Nginx 配置](../../../../deploy/nginx.conf)和刚生成的 `frontend/dist`，不换预览服务器以代替 Nginx。容器复演时把配置与 dist 分别只读挂载至 `/etc/nginx/conf.d/default.conf`、`/usr/share/nginx/html`，使 Nginx 能解析 `api:8000`，只把代理端口发布到 `127.0.0.1`。
+
+在 **API 的同一网络命名空间**启动 `python tests/assistant_acceptance_fixture.py 19446`；固定上游只监听回环。只在该 API 进程显式设置：
+
+```text
+ASSISTANT_CHAT_ENABLED=1
+ASSISTANT_CHAT_API_ENDPOINT=http://127.0.0.1:19446/v1
+ASSISTANT_CHAT_MODEL=local-fixture
+ASSISTANT_CHAT_API_KEY=fixture-only
+ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED=1
+ASSISTANT_CHAT_DISCOVERY_ENABLED=1
+ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED=1
+ASSISTANT_CHAT_MEASUREMENTS_ENABLED=1
+OPENAI_AGENTS_DISABLE_TRACING=1
+```
+
+沿用 `gunicorn --bind 0.0.0.0:8000 --workers 1 --threads 4 --timeout 90 'mvstudy.app:create_app()'`，API 不发布到外网。不填 G1 的模型配置。浏览器终端设置 `QA_STUDENT` 为隔离种子 `s01/s02` 的密码，`P0QA_PYTHON` 指向装有 Pillow 的 Python，`PLAYWRIGHT_MODULE` 指向已安装的 Playwright（默认用本机 Edge，可设 `PLAYWRIGHT_CHANNEL`）。
+
+```powershell
+node tests/assistant_acceptance.playwright.cjs http://127.0.0.1:19046 .work/p0-acceptance-screens
+python -m pytest -q tests/test_assistant_chat.py -k chat_migration
+python -m pytest -q tests backend/mvstudy
+```
+
+主场景同一会话严格只入队两次。核对下载的 384×240 PNG：阈值 50/150 → 50/80 后，左/右/全图的白边缘数 559/0/559 → 559/474/1033，新增 474、消失 0。迁移用例对空库运行全迁移；再在独立的 0013 副本里先登录、保存评审、完成真实运行并下载 PNG，升级到唯一 head `0015_assistant_run_links` 后创建新的 Flask 应用实例，重新登录并读同一记录与 PNG。两次升级均执行 `alembic check`。
+
+浏览器故障场景另走独立会话；回包丢失、A3 重查与直方图用另一学生，不改变主会话的两次运行。检查完整图表和数值须等待授权图片取回；直方图的 0 和 255 档各为 3,200 像素。固定上游要求收到实际课程摘录、运行证据和重登恢复的上下文，其话术仅用于本地链路校验。真实模型与真实部署另按 34、47 验收。
+
+### 失败恢复与禁用
+
+| 看到什么 | 怎么继续 |
+|---|---|
+| 回答中断、已停止或上游失败 | 重开会话查看已保存部分，手动继续提问。半条回答不会作为教学上下文；不会自动重发。 |
+| 确认回包丢失 | 先「核对原方案」。若仍不确定，用「再次确认原方案」复用同一动作；不要新建运行来猜结果。 |
+| 状态不可用、实验失败或切走 | 「重查状态」只查 A3 原运行；切回原会话可重新取状态和产物。失败原因以 A3 为准，确需重跑才新建方案、核对后确认。停止回答或删除会话不会取消已有运行。 |
+| 重登后不能归因 | 旧 PNG 仍可按权限分别看，未保存的草稿和短期回执不恢复，不能用默认值补旧参数。 |
+
+需要停用新模型时，只在 API 将 `ASSISTANT_CHAT_ENABLED=0`、移除新聊天模型配置后重启。保留现有迁移、F1 文件卷、G2 私有历史和 worker；G5 本地卡片与原工具继续按权限工作。若只撤销某类外发数据的授权，关掉对应开关再重启，不影响无须该数据的路径。禁用复测时另设隔离种子的 `QA_TEACHER`，运行同一浏览器命令加 `--disabled`；预期新自然语言回答不可用，旧问答、显式运行、静态评审和授权学情可用。
