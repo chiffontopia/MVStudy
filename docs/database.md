@@ -69,16 +69,18 @@
 
 ## 智能助教 P0 增量
 
-[6 号独立 Spec](task-06-p0-spec.md) · [G2～G5](interfaces.md#智能助教-p0-增量)。只有 6 号读写下表；`0014_assistant_chat` 建会话与消息，`0015_assistant_run_links` 增加动作关联。G3 实际只读工具完成时沿用 `pending_tool_events` 暂存最少的 `tool.finished` 元数据；E1 故障只补发原事件，不重做工具。
+[6 号独立 Spec](task-06-p0-spec.md) · [G2～G5](interfaces.md#智能助教-p0-增量)。只有 6 号读写下表；`0014_assistant_chat` 建会话与消息，`0015_assistant_run_links` 增加动作关联，`0016_assistant_sources` 增加出站来源及方案锚点。G3 实际只读工具完成时沿用 `pending_tool_events` 暂存最少的 `tool.finished` 元数据；E1 故障只补发原事件，不重做工具。
 
 41 号的未确认草稿、编辑修订和建议只留在当前页面；会话保存每张卡对应的助手消息，不把临时参数、文件号或确认数据写入正文。草稿接收的图片由 F1 作为本人不可变文件独立存储，替换只改变面板选中的文件号。42 号另持久化已准备的动作与运行关联。
 
 | 表 | 字段 | 约束与读法 |
 |---|---|---|
-| assistant_conversations | conversation_id PK；owner_id →users；title text；summary 对象={}；summary_through bigint=0；created_at、updated_at 时间=now | 按 owner_id、updated_at、conversation_id 查最近会话。摘要只覆盖至本会话已完成的消息序号，0 表示尚未汇总；不设置会话级案例 |
-| assistant_messages | message_id PK；conversation_id →assistant_conversations；turn_id text；seq bigint；role text；content text；status text；referenced_case_ids text[]={}；knowledge_ids text[]={}；created_at、updated_at 时间=now | UQ(conversation_id,seq)，seq 从 1 递增；UQ(turn_id,role)，每个全局随机回合键至多一对 user/assistant。user 只取 completed；assistant 取 streaming/completed/stopped/failed。同一会话至多一条 streaming（部分唯一索引） |
+| assistant_conversations | conversation_id PK；owner_id →users；title text；summary 对象={}；summary_through bigint=0；summary_sources jsonb?；created_at、updated_at 时间=now | 按 owner_id、updated_at、conversation_id 查最近会话。摘要只覆盖至本会话已完成的消息序号，0 表示尚未汇总；不设置会话级案例 |
+| assistant_messages | message_id PK；conversation_id →assistant_conversations；turn_id text；seq bigint；role text；content text；status text；referenced_case_ids text[]={}；knowledge_ids text[]={}；outbound_sources jsonb?；draft_case_id text?；created_at、updated_at 时间=now | UQ(conversation_id,seq)，seq 从 1 递增；UQ(turn_id,role)，每个全局随机回合键至多一对 user/assistant。user 只取 completed；assistant 取 streaming/completed/stopped/failed。同一会话至多一条 streaming（部分唯一索引） |
 | assistant_run_links | action_id PK；message_id →assistant_messages UQ；revision int；run_id →runs? UQ；created_at 时间=now | 每张方案卡归属一条助手消息；revision 为正，随准备确认的草稿修订递增。run_id 为空表示未入队，有值后不可改绑。主动重跑用新消息和新动作 |
 
 - 每次读写由会话属主向下查消息、动作；归属不符按不存在处理。首发时一个短事务创建会话、用户消息和助手占位；后续按会话互斥分配序号。单独短事务结束回合，仅允许 streaming 转一个终态。不得跨模型请求、流式传输或 worker 等待持锁。
 - referenced_case_ids 只记该条用户消息主动引用的案例 ID；knowledge_ids 用知识清单的稳定英文 ID。正文按当时对话显示，不能充当实验实参或新版课程事实。不另存课程版本、引用位置、材料、图片、参数、模型请求或工具原始结果快照。短期凭据不入历史。
+- outbound_sources、summary_sources 只保存实际进入回答或摘要的资料类别、必要的案例和不透明权限范围标记。检查当前模型目的地及各类许可，再检查 C1 当前可见材料；本轮明确重开可读旧版时按所选版本验证。标记不保存可还原的版本、材料定位或目的地址。无法确认来源的旧记录仅在 G2 本地显示；也不进入后续摘要。
+- 助手消息完成时原子记录 draft_case_id（仅当该消息确实发出方案或基于已提交方案的修改建议）。G4 准备只接受该案例的方案锚点。升级前已确认的原运行与关联仍可读；没有可信锚点的未确认旧卡需要新建方案。
 - G4 确认锁定归属正确的动作，核对修订；同一事务内调用实验域公开入队用例、写 run_id 及待发工具事件。失败整体回滚；重复确认复用已提交的运行。删除会话级联删除消息、摘要及动作关联，绝不级联到 runs、files 或学情事件。迟到的流、摘要或工具回包不能重建已删会话。

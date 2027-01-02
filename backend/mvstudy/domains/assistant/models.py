@@ -17,6 +17,7 @@ class Conversation(Base):
     title: Mapped[str] = mapped_column(Text)
     summary: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     summary_through: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    summary_sources: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -35,6 +36,8 @@ class Message(Base):
     status: Mapped[str] = mapped_column(Text)
     referenced_case_ids: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'::text[]"))
     knowledge_ids: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'::text[]"))
+    outbound_sources: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    draft_case_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

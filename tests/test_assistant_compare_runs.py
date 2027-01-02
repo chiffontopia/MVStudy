@@ -3,6 +3,7 @@
 from collections import Counter
 from io import BytesIO
 import json
+import logging
 from pathlib import Path
 
 from PIL import Image
@@ -119,6 +120,35 @@ def test_equalization_compares_gray_histograms_and_positions_without_foreground(
         assert Counter(pixels(raw)) == expected
         assert {i: n for i, n in enumerate(item["histograms"]["output"]) if n} == expected
         assert "foreground_pixels" not in item["metrics"]
+
+
+def test_model_gets_compact_exact_histogram_totals_and_the_entire_current_question(discovery, app, caplog):
+    client, student, _, server = discovery
+    app.config["ASSISTANT_CHAT_MEASUREMENTS_ENABLED"] = True
+    grant(client, login(client, "a01"), "case.read", "run.create")
+    assert run_forever(once=True) == 0
+    original = png(32, 16, [*range(256), *([70] * 256)])
+    a, before = run_case(client, student, "cv-10-equalize", {"strength": 0}, original)
+    b, after = run_case(client, student, "cv-10-equalize", {"strength": 100}, original, a["conversation_id"])
+    server.mapping = {"mapping": None, "needs": ["compare_runs"],
+                      "calls": [{"tool": "compare_runs", "target": "pair_1"}]}
+    marker = "末尾约束：分布改变不等于细节增多。"
+    question = "请比较两次均衡化的灰度分布。" + "核对灰度档位" * 560 + marker
+    with caplog.at_level(logging.INFO, logger="mvstudy.domains.assistant.request_budget"):
+        events = send(client, student, [], question, conversation_id=a["conversation_id"],
+                      targets=a["targets"] + b["targets"])
+    artifact, = [value["comparison"] for name, value in events if name == "artifact.created"]
+    assert all(len(item["histograms"]["output"]) == 256 for item in artifact["items"])
+    taught, = (json.loads(item["content"])["run_comparison"] for item in server.calls[-1]["messages"]
+               if item["content"].startswith("{") and '"run_comparison":' in item["content"])
+    for item, raw in zip(taught["items"], [before, after]):
+        assert item["histograms"]["output"]["bin_width"] == 16
+        independent = Counter(value // 16 for value in pixels(raw))
+        assert item["histograms"]["output"]["counts"] == [independent[i] for i in range(16)]
+        assert item["metrics"]["gray_levels"]["value"] == len(set(pixels(raw)))
+    assert all(call["messages"][-1]["content"] == question for call in server.calls)
+    assert "G3 teaching estimated input=" in caplog.text and "reserved_output=1200" in caplog.text
+    assert marker not in caplog.text
 
 
 def test_comparison_limits_keep_actual_outputs_but_do_not_invent_alignment_or_parameters(classroom):

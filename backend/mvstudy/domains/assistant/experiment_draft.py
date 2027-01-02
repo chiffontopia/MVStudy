@@ -9,7 +9,7 @@ from flask import current_app, jsonify, request
 
 from mvstudy.domains.cases import CatalogError, read_case, read_material
 from mvstudy.domains.experiments import RunError, catalog, validate_input_image
-from mvstudy.domains.platform import FileTooLarge, InvalidFile, create_file, file_upload_limit, load_current_actor, read_file, safe_name
+from mvstudy.domains.platform import FileTooLarge, InvalidFile, create_file, file_upload_limit, load_current_actor, safe_name
 
 from .events import limit_wait
 from .turns import AssistantError
@@ -121,46 +121,44 @@ def draft_decision(proposal, aliases, mapped, draft, question):
     raise ValueError("Invalid experiment proposal")
 
 
+def prepare_experiment_input(factory, actor, limit, sample, upload):
+    if not {"case.read", "run.create"} <= set(actor["permissions"]):
+        raise AssistantError("forbidden", "当前账号不能为实验准备图片。", 403)
+    try:
+        with factory() as session:
+            if sample is not None:
+                case = draft_input(case_of(sample))
+                source = read_material(session, actor, **case, material_id=sample["material_id"])
+                if not source.get("png_base64"):
+                    raise AssistantError("sample_unavailable", "该版本的样图无法读取，请选择其他图片。", 400)
+                data = b64decode(source["png_base64"])
+                name = "课程样图.png"
+            elif upload is not None:
+                name = safe_name(upload.filename, "实验图片")
+                data = upload.read(limit + 1)
+            else:
+                raise AssistantError("invalid_files", "请选择一张实验图片。")
+            if len(data) > limit:
+                raise FileTooLarge()
+            media_type = validate_input_image(data)
+            row = create_file(session, actor, name=name, media_type=media_type, data=data, max_bytes=limit)
+            return {"file_id": row.file_id, "name": row.name, "media_type": media_type}
+    except (CatalogError, RunError, FileTooLarge, InvalidFile) as error:
+        raise AssistantError(error.code, str(error), error.status) from error
+
+
 def register_experiment_inputs(api, actor_provider):
     @api.post("/assistant/experiment-inputs")
     def experiment_input():
         actor = actor_provider()
         if not actor:
             raise AssistantError("unauthenticated", "请登录。", 401)
-        if not {"case.read", "run.create"} <= set(actor["permissions"]):
-            raise AssistantError("forbidden", "当前账号不能为实验准备图片。", 403)
-        limit = file_upload_limit()
-        factory = current_app.extensions["session_factory"]
-        try:
-            with factory() as session:
-                body = request.get_json(silent=True) if request.is_json else None
-                if isinstance(body, dict) and body.keys() == {"input_file_id"} and isinstance(body["input_file_id"], str) and TOKEN.fullmatch(body["input_file_id"]):
-                    source = read_file(session, actor, body["input_file_id"])
-                    if source is None:
-                        raise AssistantError("not_found", "输入图片不可读取。", 404)
-                    row, data = source
-                    if len(data) > limit:
-                        raise FileTooLarge()
-                    media_type = validate_input_image(data)
-                    return jsonify(file_id=row.file_id, name=row.name, media_type=media_type)
-                if (isinstance(body, dict) and body.keys() == CASE_KEYS | {"material_id"}
-                        and isinstance(body["material_id"], str) and TOKEN.fullmatch(body["material_id"])):
-                    case = draft_input(case_of(body))
-                    sample = read_material(session, actor, **case, material_id=body["material_id"])
-                    if not sample.get("png_base64"):
-                        raise AssistantError("sample_unavailable", "该版本的样图无法读取，请选择其他图片。", 400)
-                    data = b64decode(sample["png_base64"])
-                    name = "课程样图.png"
-                elif not request.is_json and not request.form and set(request.files) == {"file"} and len(request.files.getlist("file")) == 1:
-                    upload = request.files["file"]
-                    name = safe_name(upload.filename, "实验图片")
-                    data = upload.read(limit + 1)
-                else:
-                    raise AssistantError("invalid_files", "请选择一张实验图片。")
-                if len(data) > limit:
-                    raise FileTooLarge()
-                media_type = validate_input_image(data)
-                row = create_file(session, actor, name=name, media_type=media_type, data=data, max_bytes=limit)
-                return jsonify(file_id=row.file_id, name=row.name, media_type=media_type), 201
-        except (CatalogError, RunError, FileTooLarge, InvalidFile) as error:
-            raise AssistantError(error.code, str(error), error.status) from error
+        body = request.get_json(silent=True) if request.is_json else None
+        sample = body if (isinstance(body, dict) and body.keys() == CASE_KEYS | {"material_id"}
+                          and isinstance(body["material_id"], str) and TOKEN.fullmatch(body["material_id"])) else None
+        upload = request.files["file"] if (not request.is_json and not request.form
+                                          and set(request.files) == {"file"} and len(request.files.getlist("file")) == 1) else None
+        result = prepare_experiment_input(
+            current_app.extensions["session_factory"], actor, file_upload_limit(), sample, upload,
+        )
+        return jsonify(result), 201

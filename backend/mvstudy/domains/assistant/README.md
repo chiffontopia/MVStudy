@@ -136,7 +136,7 @@ G3 的实际查证沿用 E1 的 `tool.finished` 与现有待发队列；到达 E
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path backend).Path
-python -m pytest -q tests/test_assistant_chat.py tests/test_assistant_learning_context.py tests/test_assistant_tools.py backend/mvstudy/domains/assistant
+python -m pytest -q tests/test_assistant_chat.py tests/test_assistant_learning_context.py tests/test_assistant_tools.py backend/mvstudy/domains/assistant -o pythonpath=tests
 python -m alembic heads
 python tools/check_layout.py
 npm.cmd ci --prefix frontend
@@ -212,7 +212,7 @@ python -m pytest -q tests/test_assistant_chat.py -k chat_migration
 python -m pytest -q tests backend/mvstudy
 ```
 
-主场景同一会话严格只入队两次。核对下载的 384×240 PNG：阈值 50/150 → 50/80 后，左/右/全图的白边缘数 559/0/559 → 559/474/1033，新增 474、消失 0。迁移用例对空库运行全迁移；再在独立的 0013 副本里先登录、保存评审、完成真实运行并下载 PNG，升级到唯一 head `0015_assistant_run_links` 后创建新的 Flask 应用实例，重新登录并读同一记录与 PNG。两次升级均执行 `alembic check`。
+主场景同一会话严格只入队两次。核对下载的 384×240 PNG：阈值 50/150 → 50/80 后，左/右/全图的白边缘数 559/0/559 → 559/474/1033，新增 474、消失 0。迁移用例对空库运行全迁移；再在独立的 0013 副本里先登录、保存评审、完成真实运行并下载 PNG，升级到唯一 head `0016_assistant_sources` 后创建新的 Flask 应用实例，重新登录并读同一记录与 PNG。另运行 `python -m pytest -q tests/test_assistant_confirm_run.py -k upgrade` 核对 0014/0015 会话正文与旧关联，以及未知来源旧材料不上送。各次升级均执行 `alembic check`。
 
 浏览器故障场景另走独立会话；回包丢失、A3 重查与直方图用另一学生，不改变主会话的两次运行。检查完整图表和数值须等待授权图片取回；直方图的 0 和 255 档各为 3,200 像素。固定上游要求收到实际课程摘录、运行证据和重登恢复的上下文，其话术仅用于本地链路校验。真实模型与真实部署另按 34、47 验收。
 
@@ -225,4 +225,4 @@ python -m pytest -q tests backend/mvstudy
 | 状态不可用、实验失败或切走 | 「重查状态」只查 A3 原运行；切回原会话可重新取状态和产物。失败原因以 A3 为准，确需重跑才新建方案、核对后确认。停止回答或删除会话不会取消已有运行。 |
 | 重登后不能归因 | 旧 PNG 仍可按权限分别看，未保存的草稿和短期回执不恢复，不能用默认值补旧参数。 |
 
-需要停用新模型时，只在 API 将 `ASSISTANT_CHAT_ENABLED=0`、移除新聊天模型配置后重启。保留现有迁移、F1 文件卷、G2 私有历史和 worker；G5 本地卡片与原工具继续按权限工作。若只撤销某类外发数据的授权，关掉对应开关再重启，不影响无须该数据的路径。禁用复测时另设隔离种子的 `QA_TEACHER`，运行同一浏览器命令加 `--disabled`；预期新自然语言回答不可用，旧问答、显式运行、静态评审和授权学情可用。
+需要停用新模型时，只在 API 将 `ASSISTANT_CHAT_ENABLED=0`、移除新聊天模型配置后重启。保留现有迁移、F1 文件卷、G2 私有历史和 worker；G5 本地卡片与原工具继续按权限工作。若只撤销某类外发数据的授权，关掉对应开关再重启。近期与摘要按本轮目的服务、数据类别及可见课程重新准入；被拒的旧回答、摘要及派生内容不再送模型，G2 本地历史不删，同会话可以继续安全提问。禁用复测时另设隔离种子的 `QA_TEACHER`，运行同一浏览器命令加 `--disabled`；预期新自然语言回答不可用，旧问答、显式运行、静态评审和授权学情可用。

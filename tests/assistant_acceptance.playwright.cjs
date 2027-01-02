@@ -259,6 +259,30 @@ async function disabledCompatibility(browser) {
   assert.equal((await api(teacher, "/api/reviews/" + report.review_id)).status(), 200);
   await screenshot(student, "legacy-no-model-375");
   console.log("Model off: no new G2 history, legacy deep links, Q1 citation, G1→CPU→PNG, static review, authorized E2");
+
+  const runPath = "/cases/cv-11-canny/versions/1";
+  const detail = await (await api(student, "/api" + runPath)).json();
+  const sample = detail.materials.find(item => item.kind === "dataset");
+  await student.goto(base + runPath + "/experiments?" + new URLSearchParams({ sample: sample.material_id, q: "Canny" }));
+  await student.getByRole("img", { name: "输入预览", exact: true }).waitFor();
+  await button(student, "运行算法").click();
+  const download = student.getByRole("link", { name: "下载结果", exact: true });
+  await download.waitFor();
+  const currentRun = await student.locator(".results code").innerText();
+  await student.reload();
+  await download.waitFor();
+  assert.equal(await student.locator(".results code").innerText(), currentRun);
+  assert.deepEqual(await student.getByRole("img", { name: "结果", exact: true }).evaluate(async image => {
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  }), [384, 240]);
+  const pending = student.waitForEvent("download");
+  await download.click();
+  assert.equal((await pending).suggestedFilename(), currentRun + ".png");
+  await screenshot(student, "standalone-run-restored-375");
+  await student.getByRole("link", { name: "返回案例详情" }).click();
+  await student.waitForURL(url => url.pathname === runPath && url.searchParams.get("q") === "Canny");
+  console.log("Standalone online experiment: C1 sample → worker → download; same run after refresh, filter on return");
 }
 
 (async () => {

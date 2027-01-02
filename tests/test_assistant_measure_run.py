@@ -210,6 +210,13 @@ def test_followup_measures_selected_right_half_with_teaching_sources_but_no_priv
     assert prior in wire
     assert "右半区有多少边缘像素" not in wire and "所查区域有 0 个白边缘像素" not in wire
     assert "run_measurements" not in wire
+    correction = "我更正：不能凭强度认定每条弱边都保留。"
+    send(client, student, [], correction, conversation_id=conversation)
+    server.calls.clear()
+    send(client, login(client, "s01"), [], "刚才的纠正是什么？", conversation_id=conversation)
+    wire = "".join(map(inputs, server.calls))
+    assert correction in wire
+    assert "所查区域有 0 个白边缘像素" not in wire
     with app.extensions["engine"].connect() as conn:
         assert conn.execute(text("SELECT event_id,run_id,status FROM learning_events WHERE tool='measure_run'")).all() == [
             (pending["event_id"], pending["run_id"], "succeeded"),

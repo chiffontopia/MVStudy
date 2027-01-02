@@ -90,12 +90,6 @@ def read_run_receipt(secret, actor, conversation_id, run_id, receipt):
     return None if expired else claim["selection"]
 
 
-def linked_runs(session, conversation_id, *, include_pending=False):
-    """Call only after verifying conversation ownership; no execution selection is stored here."""
-    query = select(RunLink).join(Message).where(Message.conversation_id == conversation_id).order_by(Message.seq)
-    return session.scalars(query if include_pending else query.where(RunLink.run_id.is_not(None)))
-
-
 def _prepare(session, owner_id, secret, body):
     required = SELECTION | ANCHOR
     if (not isinstance(body, dict) or (body.keys() - {"class_id"}) not in (required, required | EDIT)
@@ -107,8 +101,11 @@ def _prepare(session, owner_id, secret, body):
     actor = load_current_actor(session, owner_id)
     require_access(actor, create=True)
     anchor = session.get(Message, message_id)
-    if anchor is None or anchor.conversation_id != conversation_id or (anchor.role, anchor.status) != ("assistant", "completed"):
+    if (anchor is None or anchor.conversation_id != conversation_id
+            or (anchor.role, anchor.status) != ("assistant", "completed") or not anchor.draft_case_id):
         raise _not_found()
+    if body["case_id"] != anchor.draft_case_id:
+        raise AssistantError("action_case_mismatch", "请选择此实验方案对应的案例。")
     link = session.scalar(select(RunLink).where(RunLink.message_id == message_id))
     if link is not None:
         if link.run_id or link.revision == MAX_REVISION or (body.get("action_id"), body.get("expected_revision")) != (link.action_id, link.revision):
@@ -155,6 +152,8 @@ def _confirm(session, owner_id, secret, action_id, body):
     if link.run_id:
         result, status = get_run(session, actor, link.run_id), 200
     else:
+        if session.get(Message, link.message_id).draft_case_id != claim["selection"]["case_id"]:
+            raise _not_found()
         if expired:
             raise AssistantError("confirmation_expired", "确认已过期，请重新核对方案。", 409)
         result, status = enqueue_run(session, actor, claim["selection"], explicit=True), 202
@@ -167,39 +166,45 @@ def _confirm(session, owner_id, secret, action_id, body):
     return response, status
 
 
+def _get(session, owner_id, _secret, action_id):
+    link, _ = _owned_link(session, owner_id, action_id)
+    if link.run_id:
+        get_run(session, load_current_actor(session, owner_id), link.run_id)
+    return _visible(link), 200
+
+
+def _perform_action(factory, actor, secret, operation, *args, creates, publish=False):
+    deadline = monotonic() + 10
+    try:
+        owner_id = require_access(actor, create=creates)
+        with factory.begin() as session:
+            limit_wait(session, deadline)
+            payload, status = operation(session, owner_id, secret, *args)
+    except RunError as error:
+        raise AssistantError(error.code, str(error), error.status) from error
+    except DBAPIError:
+        raise AssistantError("service_unavailable", "暂时无法核对实验状态，请检查原方案。", 503) from None
+    if publish:
+        publish_pending(factory, deadline)
+    return payload, status
+
+
 def register_run_actions(api, actor_provider):
-    def route(operation, *, creates, publish=False):
-        actor = actor_provider()
-        factory = current_app.extensions["session_factory"]
-        deadline = monotonic() + 10
-        try:
-            owner_id = require_access(actor, create=creates)
-            with factory.begin() as session:
-                limit_wait(session, deadline)
-                payload, status = operation(session, owner_id, current_app.config["JWT_SECRET"])
-        except RunError as error:
-            raise AssistantError(error.code, str(error), error.status) from error
-        except DBAPIError:
-            raise AssistantError("service_unavailable", "暂时无法核对实验状态，请检查原方案。", 503) from None
-        if publish:
-            publish_pending(factory, deadline)
+    def route(operation, *args, creates, publish=False):
+        payload, status = _perform_action(
+            current_app.extensions["session_factory"], actor_provider(), current_app.config["JWT_SECRET"],
+            operation, *args, creates=creates, publish=publish,
+        )
         return jsonify(payload), status
 
     @api.post("/assistant/actions")
     def actions_prepare():
-        return route(lambda session, owner, secret: _prepare(session, owner, secret, request.get_json(silent=True)), creates=True)
+        return route(_prepare, request.get_json(silent=True), creates=True)
 
     @api.post("/assistant/actions/<action_id>/confirm")
     def actions_confirm(action_id):
-        return route(lambda session, owner, secret: _confirm(session, owner, secret, action_id, request.get_json(silent=True)),
-                     creates=True, publish=True)
+        return route(_confirm, action_id, request.get_json(silent=True), creates=True, publish=True)
 
     @api.get("/assistant/actions/<action_id>")
     def actions_get(action_id):
-        def get(session, owner, _secret):
-            link, _ = _owned_link(session, owner, action_id)
-            if link.run_id:
-                get_run(session, actor_provider(), link.run_id)
-            return _visible(link), 200
-
-        return route(get, creates=False, publish=True)
+        return route(_get, action_id, creates=False, publish=True)

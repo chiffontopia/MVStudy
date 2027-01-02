@@ -88,6 +88,20 @@ def get_algorithm(algorithm_id: str, algorithm_version: str) -> dict[str, Any] |
     return deepcopy(item) if item else None
 
 
+def param_constraints(spec):
+    """A1 describes the same relationships that A2 and the worker validate."""
+    fields = spec["input_schema"]["properties"]["params"]["properties"]
+    if spec["algorithm_id"] in ("edge", "canny"):
+        yield {"kind": "gt", "field": "high", "other": "low", "message": "高阈值必须大于低阈值。",
+               "error": "低阈值必须小于高阈值。"}
+    if spec["algorithm_id"] == "hsv-segment":
+        yield {"kind": "lte", "field": "hue_min", "other": "hue_max", "message": "色相下限不能大于上限。",
+               "error": "色相下限不能大于上限。"}
+    for field in ("filter_size", "kernel_size"):
+        if field in fields:
+            yield {"kind": "odd", "field": field, "message": "核尺寸必须是奇数。", "error": f"{field} 必须为奇数。"}
+
+
 def validate_params(spec: dict[str, Any], params: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """按 A1 的 input_schema 校验 params：类型、范围、未知键、默认值、参数间约束。
 
@@ -135,13 +149,10 @@ def validate_params(spec: dict[str, Any], params: dict[str, Any]) -> tuple[dict[
         else:
             return {}, f"缺少参数：{name}"
 
-    # 参数间限制由 3 号负责（A1 契约）；双阈值必须 low < high。
-    if spec["algorithm_id"] in ("edge", "canny") and merged["low"] >= merged["high"]:
-        return {}, "低阈值必须小于高阈值。"
-    if spec["algorithm_id"] == "hsv-segment" and merged["hue_min"] > merged["hue_max"]:
-        return {}, "色相下限不能大于上限。"
-    # 30 号票：奇数核约束（高斯/形态学结构元素）
-    for key in ("filter_size", "kernel_size"):
-        if key in merged and merged[key] % 2 != 1:
-            return {}, f"{key} 必须为奇数。"
+    for rule in param_constraints(spec):
+        kind, value = rule["kind"], merged[rule["field"]]
+        if ((kind == "gt" and value <= merged[rule["other"]])
+                or (kind == "lte" and value > merged[rule["other"]])
+                or (kind == "odd" and value % 2 != 1)):
+            return {}, rule["error"]
     return merged, ""

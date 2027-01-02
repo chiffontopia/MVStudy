@@ -2,12 +2,14 @@
 
 import subprocess
 import sys
+import json
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from threading import Barrier
 from uuid import uuid4
 
+import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
 from itsdangerous import TimestampSigner
@@ -17,7 +19,7 @@ from mvstudy.app import create_app
 from mvstudy.domains.experiments.worker import run_forever
 from mvstudy.domains.platform.seed import seed
 
-from test_assistant_chat import CHAT, HISTORY, app
+from test_assistant_chat import CHAT, HISTORY, FixedModel, app
 from test_assistant_citations import CANNY, course_chat, send
 from test_assistant_experiment_draft import INPUTS, actions, image
 from test_experiment_runs import login, png, private_database, upload
@@ -90,6 +92,26 @@ def test_only_explicit_current_selection_can_create_a_linked_run(course_chat):
     assert not {"receipt", "confirmation", "params", "input_file_id"} & message.keys()
     assert len(client.get("/api/runs", headers=student).json["items"]) == 1
     assert not model.inputs
+
+
+def test_prepare_requires_original_proposal_and_matching_case(course_chat):
+    client, student, teacher, _ = course_chat
+    grant(client, login(client, "a01"), "case.read", "run.create")
+    assert run_forever(once=True) == 0
+    choice = choose(client, student)
+    conversation_id = choice["conversation_id"]
+    answer = send(client, student, [], "什么是边缘？", conversation_id=conversation_id)[-1][1]
+    ordinary = client.post(ACTIONS, headers=student, json=choice | {"message_id": answer["message_id"]})
+    wrong_case = client.post(ACTIONS, headers=student, json=choice | {
+        "case_id": "cv-04-binary-segment", "algorithm_id": "binary-segment", "params": {"threshold": 150, "invert": False},
+    })
+    assert ordinary.status_code == 404
+    assert wrong_case.status_code == 400 and wrong_case.json["error"]["code"] == "action_case_mismatch"
+    other_input = upload(client, teacher, image(), "other.png")
+    assert client.post(ACTIONS, headers=student, json=choice | {"input_file_id": other_input}).status_code == 404
+    assert all("action_id" not in item for item in client.get(f"{HISTORY}/{conversation_id}", headers=student).json["messages"])
+    assert prepare(client, student, choice)["revision"] == 1
+    assert client.get("/api/runs", headers=student).json["items"] == []
 
 
 def test_uncertain_and_concurrent_confirmations_reuse_one_action_and_one_outbox_event(course_chat, app):
@@ -233,9 +255,10 @@ def test_expired_wrong_owner_or_unavailable_a2_cannot_enqueue(course_chat, app, 
     assert client.get(f'{ACTIONS}/{action["action_id"]}', headers=student).json["run_id"] is None
 
 
-def test_upgrade_keeps_earlier_chat_and_a2_run(tmp_path_factory):
+@pytest.mark.parametrize("baseline", ["0014_assistant_chat", "0015_assistant_run_links"])
+def test_upgrade_keeps_earlier_chat_and_a2_run(tmp_path_factory, baseline):
     with private_database(tmp_path_factory) as config:
-        command.upgrade(config, "0014_assistant_chat")
+        command.upgrade(config, baseline)
         app = create_app({"TESTING": True, "ASSISTANT_CHAT_ENABLED": False})
         try:
             with app.extensions["session_factory"]() as session:
@@ -247,20 +270,52 @@ def test_upgrade_keeps_earlier_chat_and_a2_run(tmp_path_factory):
             student = login(client, "s01")
             grant(client, login(client, "a01"), "case.read", "run.create")
             assert run_forever(once=True) == 0
-            choice = choose(client, student, sample=True)
+            source_case = client.get(f'/api/cases/{CANNY["case_id"]}/versions/1', headers=student).json
+            sample = next(item for item in source_case["materials"] if item["kind"] == "dataset")
+            uploaded = client.post(INPUTS, headers=student, json={**CANNY, "material_id": sample["material_id"]})
+            assert uploaded.status_code == 201
+            choice = {**CANNY, "algorithm_id": "canny", "algorithm_version": "1",
+                      "input_file_id": uploaded.json["file_id"], "params": {"low": 50, "high": 150}}
             original = client.post("/api/runs", headers=student,
-                                   json={k: v for k, v in choice.items() if k not in {"conversation_id", "message_id"}})
+                                   json=choice)
             assert original.status_code == 202, original.json
             assert run_forever(once=True) == 1
             run = original.json["run_id"]
             before = client.get(f"/api/runs/{run}", headers=student).json
+            source_unknown = "旧讲义来源无法核实"
+            with app.extensions["engine"].begin() as conn:
+                conn.execute(text("""
+                    INSERT INTO assistant_conversations (conversation_id, owner_id, title, summary, summary_through)
+                    VALUES ('old-chat', 'u-s01', '旧会话', CAST(:summary AS jsonb), 2)
+                """), {"summary": json.dumps({
+                    "topics": [source_unknown], "assistant_explained": [], "student_expressed": [],
+                    "unverified_misconceptions": [], "corrected_misconceptions": [], "open_goals": [],
+                })})
+                conn.execute(text("""
+                    INSERT INTO assistant_messages (message_id, conversation_id, turn_id, seq, role, content, status)
+                    VALUES ('old-question', 'old-chat', 'old-turn', 1, 'user', '准备实验', 'completed'),
+                           ('old-answer', 'old-chat', 'old-turn', 2, 'assistant', :answer, 'completed')
+                """), {"answer": source_unknown})
+                if baseline == "0015_assistant_run_links":
+                    conn.execute(text("""
+                        INSERT INTO assistant_run_links (action_id, message_id, revision, run_id)
+                        VALUES ('old-action', 'old-answer', 1, :run)
+                    """), {"run": run})
             command.upgrade(config, "head")
-            assert ScriptDirectory.from_config(config).get_heads() == ["0015_assistant_run_links"]
+            assert ScriptDirectory.from_config(config).get_heads() == ["0016_assistant_sources"]
             command.check(config)
             assert client.get(f"/api/runs/{run}", headers=student).json == before
-            old_chat = client.get(f'{HISTORY}/{choice["conversation_id"]}', headers=student).json
+            old_chat = client.get(f"{HISTORY}/old-chat", headers=student).json
             assert old_chat["messages"][0]["content"] == "准备实验"
-            assert old_chat["messages"][-1]["message_id"] == choice["message_id"]
-            assert all("action_id" not in item for item in old_chat["messages"])
+            assert old_chat["messages"][1]["content"] == source_unknown
+            if baseline == "0015_assistant_run_links":
+                assert old_chat["messages"][1]["run_id"] == run
+                assert client.get(f"{ACTIONS}/old-action", headers=student).json["run_id"] == run
+            else:
+                assert all("action_id" not in item for item in old_chat["messages"])
+            model = FixedModel()
+            app.config.update(ASSISTANT_CHAT_TEST_MODEL=model, ASSISTANT_CHAT_SUMMARY_ENABLED=True)
+            send(client, student, [], "解释强边。", conversation_id="old-chat")
+            assert model.inputs == [[{"role": "user", "content": "解释强边。"}]]
         finally:
             app.extensions["engine"].dispose()

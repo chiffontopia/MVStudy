@@ -1,15 +1,15 @@
 """Read only authorized course excerpts, never Q1 (which records a student question)."""
 
-import json
 import re
 
 from mvstudy.domains.cases import CatalogError, read_case, read_material
 from mvstudy.domains.platform import load_current_actor
 
 from .chat_model import check_teaching_text
+from .request_budget import LIMITS, json_text, message_units
 from .turns import AssistantError
 
-COURSE_BUDGET_BYTES = 3000
+EXCERPT_BUDGET = LIMITS["course"] - 16  # Reserve the JSON field and evidence envelope.
 
 
 def selected_cases(raw, identifier):
@@ -64,7 +64,7 @@ def _passages(material):
 
 
 def collect_case_evidence(session, actor, cases, question, *, recommended=None,
-                          remaining=COURSE_BUDGET_BYTES, offset=0, aliases=None):
+                          remaining=EXCERPT_BUDGET, offset=0, aliases=None):
     terms = _words(question)
     if "阈值" in question:
         terms.update(("low", "high"))
@@ -122,7 +122,7 @@ def collect_case_evidence(session, actor, cases, question, *, recommended=None,
             data = {"excerpt": excerpt, "text": content}
             if aliases:
                 data["case"] = aliases[selection["case_id"]]
-            size = len(json.dumps(data, ensure_ascii=False).encode())
+            size = message_units(json_text(data))
             if size <= remaining:
                 remaining -= size
                 excerpts.append(data)
@@ -132,8 +132,7 @@ def collect_case_evidence(session, actor, cases, question, *, recommended=None,
                     mode, reason, _ = recommendation
                     citations[-1].update(
                         recommendation="primary" if is_main else "support",
-                        recommendation_reason=("流程使用：" if mode == "用" else
-                                               "对照：" if mode == "辨" else "") + reason,
+                        recommendation_reason={"用": "流程使用：", "辨": "对照：", "前": "先了解："}.get(mode, "") + reason,
                     )
                 break
         else:

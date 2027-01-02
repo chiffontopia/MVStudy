@@ -37,7 +37,7 @@
 | A2 POST /runs | 实验页、6；有 case.read 和 run.create。{case_id:"edge-case",version:1,algorithm_id:"edge",algorithm_version:"1",input_file_id:"img1",params:{low:50,high:150}}，课堂情境可附本人所属的 class_id | 202 {run_id:"r1",status:"queued"} | 400 invalid_params；404 not_found（文件、班级或绑定）；413 payload_too_large；503 service_unavailable（未部署） |
 | A3 GET /runs/{run_id}；GET /runs | 实验页、6；按当前账号取单条或个人记录，列表可筛案例版本 | {run_id:"r1",status:"succeeded",outputs:[{file_id:"out1",label:"边缘图"}],elapsed_ms:320,error:null}；列表 items 同型 | 404 not_found；超时查询仍为 200，status:"failed",outputs:[],error:{code:"timeout",message:"运行超时"} |
 
-A1 和 A3 需要 `case.read`。案例筛选必须同时传 `case_id`、`version`。C2 可以绑定已登记、尚未部署的版本；A1 的 `items` 只给可运行版本，筛选案例时另以可选的 `unavailable:[{algorithm_id,algorithm_version,name}]` 标明未部署项。没有绑定的阅读版返回空清单。
+A1 和 A3 需要 `case.read`。案例筛选必须同时传 `case_id`、`version`。C2 可以绑定已登记、尚未部署的版本；A1 的 `items` 只给可运行版本，筛选案例时另以可选的 `unavailable:[{algorithm_id,algorithm_version,name}]` 标明未部署项。没有绑定的阅读版返回空清单。每项的 `param_constraints` 可用于即时表单反馈：`{kind,field,message,other?}`；`gt` 要求 field 大于 other，`lte` 要求 field 不大于 other，`odd` 要求 field 是奇数。A2 最终校验。
 
 A3 在 queued/running 时 outputs=[]、elapsed_ms=null、error=null；成功后经 F1 取产物。实验页的 `GET /runs/{run_id}/outputs/{file_id}` 还会检查文件确属该运行。input_schema 采用 JSON Schema 描述输入文件及 params；3 号负责参数间限制和版本校验。这里的 edge/1 是水平梯度双阈值样例；各算法以实际登记值为准。
 
@@ -124,7 +124,7 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 
 | 事件 | 业务负载 |
 |---|---|
-| tool.started / tool.completed / tool.failed | `call_id`、`tool`（`find_cases`、`read_course`、`list_algorithms`）。完成附 `status`（`available`、`partial`、`no_evidence`、`material_missing`、`not_deployed`）；失败附 `code`（`service_unavailable`、`scope_changed`）。只报告实际查证，不流出内部推理、原始工具参数或文件 |
+| tool.started / tool.completed / tool.failed | `call_id`、`tool`（`find_cases`、`read_course`、`list_algorithms`、`measure_run`、`compare_runs`）。完成附 `status`（`available`、`partial`、`no_evidence`、`material_missing`、`not_deployed`）；失败附 `code`（`service_unavailable`、`scope_changed`）。只报告实际查证，不流出内部推理、原始工具参数或文件 |
 | citation / artifact.created | 本轮已核验的 case_id、version、material_id、locator，及案例 title、章节序号 section（Markdown 从 1 起，0 表示全文）；或带来源、单位的本地测量结果。自动推荐的 citation 另带 `recommendation`（primary / support）与 `recommendation_reason`；仅本轮展示 |
 | action.required | `needs_input` 给缺项；`experiment_draft` 在助手消息成功完成后、终态帧前产生。新卡 `{case:{case_id,version},base_revision:null}` 绑定本事件的 message_id；已有卡 `{base_revision,params,apply}` 给当轮参数建议，`apply:true` 仅用于语句明确指定值且参数无歧义。只有原卡当前 revision 仍等于 base_revision 才接收；假设提问只显示建议。两者都不入队 |
 | message.delta | 追加正文 text。按回合路由，同一 seq 不重复追加 |
@@ -134,13 +134,13 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 
 ### G4 准备、确认与找回一次实验
 
-**实验图片（41）**：`POST /assistant/experiment-inputs` 仅对具备 `case.read` 与 `run.create` 的本人开放。接受单文件 multipart `file`，或 `{case_id,version,material_id}` 指定 C1 可读样图；校验 PNG/JPEG 单帧、4096 像素边长和 F1 大小上限后，由 F1 为当前用户新建输入，返回 201 `{file_id,name,media_type}`。`{input_file_id}` 只校验本人既有 F1 输入并返回 200，不重复上传。缺权限 403、不可见输入或样图 404、无法解析 400、尺寸或体积超限 413。仅修改参数无须访问此入口；替换失败保留卡片上已选输入。此入口不创建运行或动作。
+**实验图片（41）**：`POST /assistant/experiment-inputs` 仅对具备 `case.read` 与 `run.create` 的本人开放。接受单文件 multipart `file`，或 `{case_id,version,material_id}` 指定 C1 可读样图；校验 PNG/JPEG 单帧、4096 像素边长和 F1 大小上限后，由 F1 为当前用户新建输入，返回 201 `{file_id,name,media_type}`。缺权限 403、不可见样图 404、无法解析 400、尺寸或体积超限 413。仅修改参数无须访问此入口；替换失败保留卡片上已选输入。此入口不创建运行或动作。
 
-41 号卡片的 `message_id` 对应已完成的助手消息；42 号从该卡的当前版本取 A2 实参准备确认，不从会话正文或默认值回填参数。
+41 号卡片的 `message_id` 必须锚定已完成的对应案例方案消息；42 号从该卡的当前版本取 A2 实参准备确认，不从会话正文或默认值回填参数。
 
 | 方法与路径 | 输入 → 成功响应 | 边界 |
 |---|---|---|
-| POST /assistant/actions | `conversation_id`、助手 `message_id`、A2 所需选择与完整参数；修订另带 `action_id`、`expected_revision` → 201 `{action_id,revision,confirmation}` | 仅准备，不入队。确认凭据有效 5 分钟，绑定本人、源消息、动作、修订及选择。重复初建、旧修订或已提交返回 409；本人同卡的冲突响应附当前 `action_id`、`revision`、`run_id`，可核对原动作 |
+| POST /assistant/actions | `conversation_id`、助手 `message_id`、A2 所需选择与完整参数；修订另带 `action_id`、`expected_revision` → 201 `{action_id,revision,confirmation}` | 仅准备，不入队。非方案消息返回 404，案例不匹配返回 400 `action_case_mismatch`。确认凭据有效 5 分钟，绑定本人、源消息、动作、修订及选择。重复初建、旧修订或已提交返回 409；本人同卡的冲突响应附当前 `action_id`、`revision`、`run_id`，可核对原动作 |
 | POST /assistant/actions/{id}/confirm | `{revision,confirmation}` → 首次 202 `{action_id,run_id,status:"queued",receipt}`；已确认的同动作同修订返回 200 和同一 `run_id` | 当前身份与资源权限逐次重验；无效凭据拒绝，过期未提交须重新准备，错修订 409。已提交但凭据过期时不补发回执。A2 保留 400/403/404/413/503，模型无此工具 |
 | GET /assistant/actions/{id} | 无 → action_id、revision、run_id（尚无可见提交时为 null） | 丢包查原动作，查不到确定结果时保持待确认；仅同键核对或重试，不能按最近运行猜测。已提交状态与产物由 A3 重查 |
 
@@ -156,4 +156,4 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 
 两个 `targets` 按 **A（基准）→ B** 排序，`items` 保持同序。增加 `comparison: {scope, metrics, attribution, reason?}`，`scope` 为 `binary_mask`（04、08、11；`added_pixels`、`removed_pixels`、`net_pixels`）、`aligned_gray`（10；`changed_pixels`，直方图分列）或 `output_only`（仅分别展示）。位置差异要求同案例及算法版本、可核验的相同原图字节、相同原始尺寸、已知相同对齐及掩膜语义。净变化为新增减消失。不同尺寸、语义或极性、输入不能核验或不同，分别返回 `size_mismatch`、`output_semantics`、`polarity_mismatch`、`input_unverified`、`input_mismatch`，不计算位置差异。仅验明唯一改动时返回 `attribution: {kind: "single_parameter", parameter, from, to}`，其余为 `multiple_parameters`、`same_parameters` 或 `unverified`。
 
-G3 的 `measure_run`、`compare_runs` 只解析同一会话的运行别名；显式选择顺序优先，未选择且无法唯一解析时先问。默认关闭的 `ASSISTANT_CHAT_MEASUREMENTS_ENABLED` 控制指标外发，仅传口径、数值及改动类型（单一数值参数可带参数名和升降方向）；不传真实编号、回执、图片字节或实参。卡片和手动对比面板走 G5 本地路由，不调用模型。G3 通过 `artifact.created`（单项为 `kind: "run_measurement"`、`measurement`，两项为 `kind: "run_comparison"`、`comparison` 为完整 G5 响应）即时显示实测，模型解释与数据凭据分开。比较不调用 G4 或 A2。
+G3 的 `measure_run`、`compare_runs` 只解析同一会话的运行别名；显式选择顺序优先，未选择且无法唯一解析时先问。默认关闭的 `ASSISTANT_CHAT_MEASUREMENTS_ENABLED` 控制指标外发，仅传口径、数值及改动类型（单一数值参数可带参数名和升降方向）；不传真实编号、回执、图片字节或实参。发送给模型的直方图按稀疏精确档或 16 档区间汇总；G5 和界面仍用原始 256 档。卡片和手动对比面板走 G5 本地路由，不调用模型。G3 通过 `artifact.created`（单项为 `kind: "run_measurement"`、`measurement`，两项为 `kind: "run_comparison"`、`comparison` 为完整 G5 响应）即时显示实测，模型解释与数据凭据分开。比较不调用 G4 或 A2。

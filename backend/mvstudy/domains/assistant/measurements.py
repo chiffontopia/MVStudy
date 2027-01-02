@@ -13,10 +13,10 @@ from mvstudy.domains.cases import CatalogError, read_case
 from mvstudy.domains.experiments import RunError, get_run, read_output, require_access
 from mvstudy.domains.platform import load_current_actor, read_file
 
-from .chat_store import owned_conversation
+from .chat_store import linked_runs, owned_conversation
 from .events import limit_wait
 from .experiment_draft import TOKEN
-from .run_actions import linked_runs, read_run_receipt
+from .run_actions import read_run_receipt
 from .turns import AssistantError
 
 
@@ -194,7 +194,16 @@ def run_evidence_scope(factory, owner, secret, conversation_id, targets, enabled
 
 def outbound_measurement(item):
     # Source IDs, receipts, image bytes, and parameters never go to the model.
-    return {key: item[key] for key in ("size", "region", "metrics", "histograms", "input_basis") if key in item}
+    return {key: item[key] for key in ("size", "region", "metrics", "input_basis") if key in item} | {
+        "histograms": {key: _brief_histogram(bins) for key, bins in item["histograms"].items()},
+    }
+
+
+def _brief_histogram(bins):
+    nonzero = [[gray, count] for gray, count in enumerate(bins) if count]
+    if len(nonzero) <= 16:
+        return {"bin_width": 1, "nonzero_bins": nonzero}
+    return {"bin_width": 16, "counts": [sum(bins[start:start + 16]) for start in range(0, 256, 16)]}
 
 
 def read_run_output(session, actor, run):

@@ -10,6 +10,7 @@ from openai import DefaultAsyncHttpxClient
 from openai.resources.chat import AsyncCompletions
 from openai.types.responses import ResponseTextDeltaEvent
 
+from .request_budget import usage
 from .turns import AssistantError, require_prose
 
 
@@ -89,7 +90,7 @@ async def chat_model(settings, timeout):
         yield OpenAIChatCompletionsModel(model=name, openai_client=client)
 
 
-async def generate_answer(settings, inputs, timeout):
+async def generate_answer(settings, inputs, counts, timeout):
     async def run(model):
         agent = Agent(
             name="机器视觉课程助教", model=model,
@@ -103,6 +104,7 @@ async def generate_answer(settings, inputs, timeout):
                          "run_measurements 是本轮重新从授权 PNG 实测的事实。历史回答里的数字不是本轮实测。"
                          "run_comparison 是本轮有序的 A/B 证据，以 A 为基准，若与学生估计冲突，以实测纠正。"
                          "comparison.scope 为 output_only 时只分别描述产物，不声称对齐、排名或因果。"
+                         "直方图若提供 nonzero_bins，是 [灰度,频数] 列表；宽档 counts 按灰度从 0 依次排列，不代表各个灰度的精确频数。"
                          "仅 single_parameter 可把实测区别限定为该次唯一参数改动；多变量只解释综合区别。"
                          "Canny 区分 K31 强弱分档与 K33 从强边追踪弱边；不把所有新增白像素当作新的真实细节。"
                          "区分区域像素密度和占全图白边缘的比例；空分母无定义。"
@@ -114,6 +116,7 @@ async def generate_answer(settings, inputs, timeout):
                          "拒绝处理学生隐私、课程评审以及执行任意脚本的请求。",
             model_settings=ModelSettings(max_tokens=1200, tool_choice="none"),
         )
+        usage("teaching", agent.instructions, inputs, counts, 1200)
         result = Runner.run_streamed(agent, inputs, max_turns=1, run_config=RunConfig(tracing_disabled=True))
         parts = []
         async with aclosing(result.stream_events()) as events:

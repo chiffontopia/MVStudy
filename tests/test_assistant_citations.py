@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import text
 
 from test_assistant_chat import CHAT, HISTORY, FixedModel, app, frames
-from test_assistant_learning_context import LearningModel, history, is_recap, recap
+from mvstudy.domains.assistant.test_learning_context import LearningModel, history, is_recap, recap
 from test_course_pack import install
 from test_experiment_runs import login, upload
 
@@ -108,6 +108,28 @@ def test_revision_history_resolves_current_case_and_existing_bearer_loses_access
     assert len(client.get(HISTORY, headers=student).json["items"]) == 2
 
 
+def test_explicit_readable_old_version_can_be_cited_but_not_replayed_by_history(course_chat, app):
+    client, student, teacher, _ = course_chat
+    model = LearningModel()
+    app.config["ASSISTANT_CHAT_TEST_MODEL"] = model
+    case_id = EDGE["case_id"]
+    versions = f"/api/cases/{case_id}/versions"
+    v1 = client.get(versions + "/1", headers=teacher).json
+    assert client.post(versions, headers=teacher, json={**v1, "title": "新版双阈值"}).status_code == 201
+
+    response = "这是明确选择的旧讲义标记。"
+    model.reply = response
+    old = send(client, student, [EDGE])
+    cite, = [item for name, item in old if name == "citation"]
+    assert cite["version"] == 1
+    current = cite["conversation_id"]
+    assert "course_excerpts" in model.inputs[-1][-2]["content"]
+    model.reply = None
+    send(client, student, [], "用一般概念解释边界。", conversation_id=current)
+    assert response not in json.dumps(model.inputs[-1], ensure_ascii=False)
+    assert client.get(f"{HISTORY}/{current}", headers=student).json["messages"][1]["content"] == response
+
+
 def test_published_excerpts_require_separate_outbound_permission_and_exclude_private_material(course_chat, app):
     client, student, teacher, model = course_chat
     case = {"case_id": "lesson-filter", "version": 1}
@@ -170,3 +192,37 @@ def test_case_excerpts_and_learning_recap_reach_final_answer_but_not_summary(cou
     assert "不再认为所有弱边都会保留" in recap(next(item for item in final if is_recap(item)))["corrected_misconceptions"]
     assert [item["text"] for item in json.loads(final[-2]["content"])["course_excerpts"]][0].startswith("默认 low=")
     assert final[-1]["content"] == QUESTION
+
+
+@pytest.mark.parametrize("revoke_case_access", [False, True], ids=["excerpt-switch", "case-permission"])
+def test_revoked_course_sources_are_excluded_from_summary_and_indirect_history(course_chat, app, revoke_case_access):
+    client, student, _, _ = course_chat
+    sentinel = "讲义专用：青色标记仅用于核对本段。"
+    model = LearningModel()
+    app.config.update(ASSISTANT_CHAT_TEST_MODEL=model, ASSISTANT_CHAT_SUMMARY_ENABLED=True)
+    model.reply = sentinel
+    sourced = send(client, student, [CANNY])
+    assert any(name == "citation" for name, _ in sourced)
+    conversation = sourced[0][1]["conversation_id"]
+    # Simulate a normal follow-up echoing an earlier model answer indirectly.
+    send(client, student, [], "再解释一次。", conversation_id=conversation)
+    model.reply = None
+    safe = "我更正：要看弱边是否连到强边。"
+    for n in range(6):
+        send(client, student, [], f"讨论第{n}个现象。", conversation_id=conversation)
+    model.summary_result = json.dumps({**recap(model.inputs[-1][0]), "assistant_explained": [sentinel]})
+    send(client, student, [], "整理前面的讨论。", conversation_id=conversation)
+    assert sentinel in json.dumps(model.inputs[-1], ensure_ascii=False)
+
+    if revoke_case_access:
+        admin = login(client, "a01")
+        assert client.patch("/api/admin/roles/student", headers=admin, json={"permissions": []}).status_code == 200
+    else:
+        app.config["ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED"] = False
+    model.summary_result = None
+    before = len(model.summaries)
+    send(client, student, [], safe, conversation_id=conversation)
+    send(client, login(client, "s01"), [], "回顾我的纠正。", conversation_id=conversation)
+    assert sentinel not in json.dumps(model.inputs[-2:] + model.summaries[before:], ensure_ascii=False)
+    assert safe in json.dumps(model.inputs[-1], ensure_ascii=False)
+    assert sentinel in json.dumps(client.get(f"{HISTORY}/{conversation}", headers=student).json, ensure_ascii=False)

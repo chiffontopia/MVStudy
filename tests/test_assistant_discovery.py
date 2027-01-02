@@ -61,6 +61,30 @@ def inputs(call):
     return json.dumps(call["messages"][1:], ensure_ascii=False)
 
 
+def test_revoked_draft_parameters_do_not_return_in_later_model_inputs(discovery, app):
+    client, student, _, server = discovery
+    from mvstudy.domains.experiments.worker import run_forever
+    assert run_forever(once=True) == 0
+    app.config["ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED"] = True
+    server.experiment = True
+    draft = {**CANNY, "algorithm_id": "canny", "algorithm_version": "1", "revision": 1,
+             "params": {"low": 50, "high": 150}, "focus": "high"}
+    events = send(client, student, [CANNY], "改为 80", draft=draft)
+    conversation = events[0][1]["conversation_id"]
+    sentinel = "高阈值改为 80，低阈值保持 50。"
+    assert any(piece.get("text") == sentinel for _, piece in events)
+    assert "experiment_parameters" in inputs(server.calls[-1])
+    app.config["ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED"] = False
+    server.experiment = False
+    server.calls.clear()
+    server.mapping = {"kind": "none", "primary": None, "related": []}
+    send(client, student, [], "说明什么是连通性。", conversation_id=conversation)
+    assert len(server.calls) == 2
+    assert all(sentinel not in inputs(call) for call in server.calls)
+    saved = client.get(f"{HISTORY}/{conversation}", headers=student).json
+    assert saved["messages"][1]["content"] == sentinel
+
+
 def test_comparison_uses_a_main_lesson_and_distinct_support(discovery):
     client, student, _, server = discovery
     server.mapping = {"kind": "compare", "primary": "hysteresis_thresholding",
@@ -71,6 +95,19 @@ def test_comparison_uses_a_main_lesson_and_distinct_support(discovery):
     ]
     assert "中间为灰色" in result[1][2]
     assert len(server.calls) == 2
+
+
+def test_canny_gradient_prerequisite_points_to_the_lesson_that_teaches_it(discovery):
+    client, student, _, server = discovery
+    concept = "image_gradient_magnitude"
+    mapped = {"kind": "learn", "primary": "canny_edge_detection", "related": [concept]}
+    server.mapping = mapped
+    no_gap = sources(send(client, student, [], "我懂梯度幅值，想继续学 Canny。"))
+    assert [(case, role) for case, role, _ in no_gap] == [(CANNY["case_id"], "primary")]
+    server.mapping = mapped | {"prerequisite": concept}
+    cited = sources(send(client, student, [], "我想学 Canny，但还不懂梯度幅值，它是不是像素灰度？"))
+    assert [(case, role) for case, role, _ in cited] == [(CANNY["case_id"], "primary"), ("cv-06-sobel", "support")]
+    assert cited[1][2].startswith("先了解：")
 
 
 def test_area_context_and_ambiguity_do_not_match_by_parameter_name(discovery):

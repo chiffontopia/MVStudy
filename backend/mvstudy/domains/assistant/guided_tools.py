@@ -15,13 +15,14 @@ from mvstudy.domains.platform import load_current_actor
 from .case_discovery import (
     DISCOVERY_RULES, clarification, discovery_dictionary, discovery_scope, recommend_cases, validate_mapping,
 )
-from .case_evidence import COURSE_BUDGET_BYTES, collect_case_evidence
+from .case_evidence import EXCERPT_BUDGET, collect_case_evidence
 from .chat_model import chat_model
-from .events import deliver_pending, failure_kind, limit_wait, stage_event
+from .events import failure_kind, limit_wait, publish_pending, stage_event
 from .learning_context import decision_input
 from .experiment_draft import draft_decision
 from .measurements import COURSE_HINTS, HALVES, measure_run, outbound_measurement, region_input, resolve_run
 from .run_comparison import compare_runs, outbound_comparison
+from .request_budget import json_text, mapping_message, message_units, usage
 from .turns import AssistantError
 
 
@@ -56,6 +57,7 @@ class GuidedEvidence:
     experiment: dict | None = None
     measurements: list = field(default_factory=list)
     comparison: dict | None = None
+    sources: set = field(default_factory=set)
 
     def for_teaching(self):
         facts = {}
@@ -83,18 +85,21 @@ def _unique_object(items):
     return result
 
 
-async def _decide(settings, summary, recent, question, role, aliases, offered, dictionary, outcomes, deadline, draft, run_lessons):
-    inputs = decision_input(summary, recent, question, role=role, aliases=aliases)
-    metadata = {"available_tools": sorted(offered)}
-    if dictionary:
-        metadata["course_dictionary"] = dictionary
+async def _decide(settings, inputs, counts, offered, dictionary, outcomes, deadline, draft, run_lessons):
+    rules = {"available_tools": sorted(offered)}
     if outcomes:
-        metadata["previous_checks"] = outcomes
-    if draft is not None:
-        metadata["experiment_draft"] = {key: value for key, value in draft.items() if key != "revision"}
+        rules["previous_checks"] = outcomes
     if run_lessons:
-        metadata["optional_run_lessons"] = run_lessons
-    inputs.insert(1, {"role": "developer", "content": json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))})
+        rules["optional_run_lessons"] = run_lessons
+    mapping, costs = mapping_message("developer", [
+        ("rules", rules),
+        ("dictionary", {"course_dictionary": dictionary} if dictionary else {}),
+        ("experiment", {"experiment_draft": {key: value for key, value in draft.items() if key != "revision"}}
+         if draft is not None else {}),
+    ])
+    counts["rules"] += costs.pop("rules")
+    counts.update(costs)
+    inputs = [inputs[0], mapping, *inputs[1:]]
     limit = min(12, deadline - monotonic())
     if limit <= 0:
         raise TimeoutError
@@ -115,8 +120,9 @@ async def _decide(settings, summary, recent, question, role, aliases, offered, d
         )
         lesson_rules = (" optional_run_lessons 按运行顺序列出对应讲义别名，不是学生指定案例。"
                         "讨论这些运行时可直接用对应讲义；新话题按课程词典映射，也可不查。" if run_lessons else "")
-        agent = Agent(name="课程助教决策", model=model,
-                      instructions=RULES + (DISCOVERY_RULES if dictionary else "") + experiment_rules + measurement_rules + lesson_rules,
+        instructions = RULES + (DISCOVERY_RULES if dictionary else "") + experiment_rules + measurement_rules + lesson_rules
+        usage("decision", instructions, inputs, counts, 550)
+        agent = Agent(name="课程助教决策", model=model, instructions=instructions,
                       model_settings=ModelSettings(max_tokens=550, tool_choice="none"))
         result = await Runner.run(agent, inputs, max_turns=1, run_config=RunConfig(tracing_disabled=True))
     return json.loads(result.final_output, object_pairs_hook=_unique_object)
@@ -134,9 +140,9 @@ def _batch(data, dictionary, scope, aliases, offered, seen, count):
     if mapped is not None:
         if not dictionary:
             raise ValueError("Mapping is not available")
-        kind, primary, related = validate_mapping(mapped, dictionary)
+        kind, primary, related, prerequisite = validate_mapping(mapped, dictionary)
     else:
-        kind, primary, related = "none", None, []
+        kind, primary, related, prerequisite = "none", None, [], None
     needs, calls = data["needs"], data["calls"]
     if (not isinstance(needs, list) or any(not isinstance(name, str) or name not in offered for name in needs)
             or len(set(needs)) != len(needs) or not isinstance(calls, list) or len(calls) > 2 * MAX_CALLS
@@ -145,7 +151,7 @@ def _batch(data, dictionary, scope, aliases, offered, seen, count):
 
     recommended = None
     if primary:
-        cases, recommended = recommend_cases(scope, kind, primary, related)
+        cases, recommended = recommend_cases(scope, kind, primary, related, prerequisite)
         aliases = _aliases(cases)
     # The raw request must refer only to resources already advertised, or the
     # group resolved from this same validated mapping; names cannot mint objects.
@@ -210,67 +216,95 @@ def _checked_cases(session, actor, selections, automatic):
             raise CatalogError("not_found", "案例版本已变更。", 404)
 
 
-def _operation(factory, owner_id, tool, selections, question, recommended, evidence, deadline, run_scope, region):
+def _operation(factory, owner_id, tool, selections, question, recommended, evidence, deadline, run_scope, region, knowledge_ids):
     tool_deadline = min(deadline, monotonic() + 4)
     with factory() as session:
         limit_wait(session, tool_deadline)
         actor = load_current_actor(session, owner_id)
         cases = [case for _, case in selections]
         _checked_cases(session, actor, cases, recommended is not None)
+        recording = False
+
+        def record(result=None):
+            nonlocal recording
+            if monotonic() >= tool_deadline:
+                raise TimeoutError
+            recording = True
+            stage_event(session, tool, actor, {}, result if result is not None else {})
+            session.commit()
+
         try:
             if tool == "find_cases":
-                result, data = ("available" if cases else "no_evidence"), ()
-            elif tool == "read_course":
-                remaining = COURSE_BUDGET_BYTES - sum(len(json.dumps(e, ensure_ascii=False).encode())
-                                                      for e in evidence.excerpts)
+                record()
+                if not cases:
+                    evidence.issues.add("course_incomplete")
+                return "available" if cases else "no_evidence", None
+            if tool == "read_course":
+                remaining = EXCERPT_BUDGET - sum(message_units(json_text(e)) for e in evidence.excerpts)
                 aliases = {case["case_id"]: alias for alias, case in selections}
                 query = question
                 if run_scope:
                     query += " " + " ".join(COURSE_HINTS.get(case["case_id"], "") for case in run_scope.cases
                                             if case["case_id"] in aliases)
-                data = collect_case_evidence(session, actor, cases, query, recommended=recommended,
-                                             remaining=remaining, offset=len(evidence.excerpts), aliases=aliases)
-                excerpts, _, notices = data
-                result = ("partial" if notices else "available") if excerpts else (
-                    "material_missing" if any(n["reason"] == "missing" for n in notices) else "no_evidence")
-            elif tool == "measure_run":
-                run, selection = resolve_run(session, actor, run_scope.secret, run_scope.conversation_id, run_scope.targets[0])
-                data = measure_run(session, actor, run, selection, region=region)
-                result = "available" if data["metrics"] or data["histograms"] else "no_evidence"
-            elif tool == "compare_runs":
-                data = compare_runs(session, actor, run_scope.secret, run_scope.conversation_id, run_scope.targets, region=region)
-                result = "partial" if data["comparison"]["scope"] == "output_only" else "available"
-            else:
+                excerpts, citations, notices = collect_case_evidence(
+                    session, actor, cases, query, recommended=recommended,
+                    remaining=remaining, offset=len(evidence.excerpts), aliases=aliases,
+                )
+                missing = any(item["reason"] == "missing" for item in notices)
+                status = ("partial" if notices else "available") if excerpts else (
+                    "material_missing" if missing else "no_evidence")
+                record()
+                evidence.excerpts.extend(excerpts)
+                evidence.citations.extend(citations)
+                evidence.notices.extend(notices)
+                if status != "available":
+                    evidence.issues.add("course_unavailable" if missing else "course_incomplete")
+                if excerpts and knowledge_ids:
+                    evidence.knowledge_ids = knowledge_ids
+                return status, None
+            if tool == "list_algorithms":
                 (alias, selection), = selections
                 catalog_result = catalog(session, actor, **selection)
                 # A1 says registered and deployed, not that a worker is online.
                 names = [item["name"] for item in catalog_result["items"]]
-                result = ("available" if names else "not_deployed" if catalog_result.get("unavailable")
-                          else "no_evidence")
-                data = {"case": alias, "status": result, "names": names}
-            if monotonic() >= tool_deadline:
-                raise TimeoutError
+                status = "available" if names else "not_deployed" if catalog_result.get("unavailable") else "no_evidence"
+                record()
+                evidence.algorithms.append({"case": alias, "status": status, "names": names})
+                evidence.sources.add(("algorithm", selection["case_id"], ""))
+                return status, None
+            if tool == "measure_run":
+                run, selection = resolve_run(session, actor, run_scope.secret, run_scope.conversation_id, run_scope.targets[0])
+                data = measure_run(session, actor, run, selection, region=region)
+                if not (data["metrics"] or data["histograms"]):
+                    record({"run_id": data["run_id"]})
+                    evidence.issues.add("measurement_not_supported")
+                    return "no_evidence", None
+                outbound = outbound_measurement(data)
+                record({"run_id": data["run_id"]})
+                evidence.measurements.append(outbound)
+                evidence.sources.add(("measurement", data["source"]["case_id"], ""))
+                return "available", {"kind": "run_measurement", "measurement": data}
+            if tool == "compare_runs":
+                data = compare_runs(session, actor, run_scope.secret, run_scope.conversation_id, run_scope.targets, region=region)
+                outbound = outbound_comparison(data)
+                status = "partial" if data["comparison"]["scope"] == "output_only" else "available"
+                record()
+                evidence.comparison = outbound
+                evidence.sources.update(("measurement", item["source"]["case_id"], "") for item in data["items"])
+                return status, {"kind": "run_comparison", "comparison": data}
+            raise ValueError("Unrecognized read-only tool")
         except Exception:
+            if recording:
+                raise
             session.rollback()
             limit_wait(session, min(monotonic() + 1, deadline))
             stage_event(session, tool, actor, {}, None)
             session.commit()
             raise
-        stage_event(session, tool, actor, {}, {"run_id": data["run_id"]} if tool == "measure_run" else {})
-        session.commit()
-        return result, data
 
 
-def _publish(factory, deadline):
-    try:
-        with factory() as session:
-            deliver_pending(session, deadline)
-    except Exception as error:
-        log.warning("工具事件待补发 (%s)", failure_kind(error))
-
-
-async def guided_turn(factory, owner_id, settings, summary, recent, question, cases, deadline, active, evidence,
-                      *, discovery_enabled, excerpts_enabled, algorithms_enabled, draft=None, run_scope=None):
+async def guided_turn(factory, owner_id, settings, summary, summary_sources, recent, question, cases, deadline, active, evidence,
+                      *, discovery_enabled, excerpts_enabled, algorithms_enabled, authorize, draft=None, run_scope=None):
     """Yield only verified progress or a local clarification; evidence is ready for teaching after exit."""
     dictionary, scope = {}, {}
     try:
@@ -321,9 +355,19 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
             else:
                 try:
                     resources = [*aliases, *([run_scope.alias] if run_scope else [])]
-                    data = await _decide(settings, summary, recent, question, role, resources, offered,
+                    inputs, sources, counts = decision_input(summary, summary_sources, recent, question, role=role, aliases=resources)
+                    if dictionary:
+                        sources.update(("discovery", case, "") for case in scope)
+                    if optional_lessons and slot == 0:
+                        sources.update(("measurement", case["case_id"], "") for case in optional_lessons)
+                    if draft is not None and slot == 0:
+                        sources.update(("algorithm", case["case_id"], "") for case in cases)
+                    authorize(sources)
+                    data = await _decide(settings, inputs, counts, offered,
                                          dictionary, outcomes, deadline, (draft or {}) if algorithms_enabled and slot == 0 else None,
                                          list(aliases) if optional_lessons and slot == 0 else None)
+                except AssistantError:
+                    raise
                 except (json.JSONDecodeError, InvalidDecision):
                     evidence.issues.add("decision_rejected")
                     return
@@ -342,6 +386,8 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                 except (TypeError, ValueError):
                     evidence.issues.add("decision_rejected")
                     return
+                if primary or kind == "clarify" or batch or "experiment" in data:
+                    evidence.sources.update(sources)
             if kind == "clarify":
                 message = clarification(related)
                 yield "action.required", {"kind": "needs_input", "message": message}
@@ -406,33 +452,12 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
                 if not active():
                     return
                 try:
-                    status, data = _operation(
+                    status, artifact = _operation(
                         factory, owner_id, tool, [] if tool in RUN_TOOLS else [(alias, aliases[alias]) for _, alias in keys],
-                        question, recommended, evidence, deadline, run_scope, region,
+                        question, recommended, evidence, deadline, run_scope, region, knowledge_ids,
                     )
-                    if tool == "read_course":
-                        excerpts, citations, notices = data
-                        evidence.excerpts.extend(excerpts)
-                        evidence.citations.extend(citations)
-                        evidence.notices.extend(notices)
-                        if status != "available":
-                            evidence.issues.add("course_unavailable" if any(n["reason"] == "missing" for n in notices)
-                                                else "course_incomplete")
-                        if excerpts and knowledge_ids:
-                            evidence.knowledge_ids = knowledge_ids
-                    elif tool == "list_algorithms":
-                        evidence.algorithms.append(data)
-                    elif tool == "measure_run":
-                        if status == "available":
-                            evidence.measurements.append(outbound_measurement(data))
-                            yield "artifact.created", {"kind": "run_measurement", "measurement": data}
-                        else:
-                            evidence.issues.add("measurement_not_supported")
-                    elif tool == "compare_runs":
-                        evidence.comparison = outbound_comparison(data)
-                        yield "artifact.created", {"kind": "run_comparison", "comparison": data}
-                    elif status == "no_evidence":
-                        evidence.issues.add("course_incomplete")
+                    if artifact:
+                        yield "artifact.created", artifact
                 except (AssistantError, CatalogError, RunError) as error:
                     status = "scope_changed" if error.status in {401, 403, 404} else "service_unavailable"
                 except Exception as error:
@@ -464,4 +489,4 @@ async def guided_turn(factory, owner_id, settings, summary, recent, question, ca
             evidence.issues.add("course_incomplete")
     finally:
         if count:
-            _publish(factory, deadline)
+            publish_pending(factory, deadline)

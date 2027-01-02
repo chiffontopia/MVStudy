@@ -128,7 +128,8 @@ def test_invalid_over_limit_and_unowned_inputs_get_specific_errors(course_chat, 
                         json={"permissions": ["case.read", "run.create"]}).status_code == 200
     owned = upload(client, teacher, image(), "teacher.png")
     denied = client.post(INPUTS, headers=student, json={"input_file_id": owned})
-    assert denied.status_code == 404
+    assert (denied.status_code, denied.json["error"]["code"]) == (400, "invalid_files")
+    assert client.get(f"/api/files/{owned}", headers=student).status_code == 404
     samples = [(b"not an image", 400), (image()[:-16], 400), (image(animated=True), 400),
                (image(size=(4097, 1)), 413)]
     for data, expected in samples:

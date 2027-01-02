@@ -1,18 +1,26 @@
 """Short owner-scoped transactions; never hold a database lock across a model call."""
 
+import logging
+from contextlib import contextmanager
 from datetime import timedelta
+from itertools import islice
 from typing import NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import aliased
 
-from .case_evidence import read_selected_cases
+from mvstudy.domains.platform import load_current_actor
+
+from .case_evidence import current_cases, read_selected_cases
 from .models import Conversation, Message, RunLink
+from .outbound import OutboundAccess
 from .turns import AssistantError
 
 TURN_TIMEOUT = 60
+TURN_ROLE_CONSTRAINT = "uq_assistant_messages_turn_role"
+log = logging.getLogger(__name__)
 
 
 class LearningWindow(NamedTuple):
@@ -20,6 +28,7 @@ class LearningWindow(NamedTuple):
     through: int
     recent: list
     older: list
+    summary_sources: set
 
 
 class DuplicateTurn(AssistantError):
@@ -39,6 +48,63 @@ def owned_conversation(session, owner_id, conversation_id, *, lock=False):
     return row
 
 
+def _duplicate_constraint(error):
+    return (isinstance(error, IntegrityError)
+            and getattr(getattr(error.orig, "diag", None), "constraint_name", None) == TURN_ROLE_CONSTRAINT)
+
+
+@contextmanager
+def _chat_write(factory, *, allow_replay=False):
+    try:
+        with factory.begin() as session:
+            yield session
+    except DBAPIError as error:
+        if allow_replay and _duplicate_constraint(error):
+            raise
+        log.warning("聊天写入失败 (%s)", type(error).__name__)
+        raise AssistantError("service_unavailable", "暂时无法保存会话，请稍后重试。", 503) from None
+
+
+def list_conversations(factory, owner_id):
+    with factory() as session:
+        return list(session.scalars(select(Conversation).where(Conversation.owner_id == owner_id)
+                                    .order_by(Conversation.updated_at.desc(), Conversation.conversation_id.desc())))
+
+
+def rename_conversation(factory, owner_id, conversation_id, title):
+    with _chat_write(factory) as session:
+        row = owned_conversation(session, owner_id, conversation_id, lock=True)
+        row.title, row.updated_at = title, func.now()
+        session.flush()
+        session.refresh(row, ["updated_at"])
+        return row
+
+
+def delete_conversation(factory, owner_id, conversation_id):
+    with _chat_write(factory) as session:
+        session.delete(owned_conversation(session, owner_id, conversation_id, lock=True))
+
+
+def linked_runs(session, conversation_id, *, include_pending=False):
+    """Call only after verifying conversation ownership."""
+    query = select(RunLink).join(Message).where(Message.conversation_id == conversation_id).order_by(Message.seq)
+    return session.scalars(query if include_pending else query.where(RunLink.run_id.is_not(None)))
+
+
+def read_history(factory, owner_id, conversation_id):
+    with _chat_write(factory) as session:
+        row = owned_conversation(session, owner_id, conversation_id, lock=True)
+        expire_turn(session, conversation_id)
+        messages = list(session.scalars(select(Message).where(Message.conversation_id == conversation_id)
+                                        .order_by(Message.seq)))
+        actor = load_current_actor(session, owner_id)
+        current = current_cases(session, actor, (case for message in messages for case in message.referenced_case_ids))
+        links = {}
+        if actor and "case.read" in actor["permissions"]:
+            links = {link.message_id: link for link in linked_runs(session, conversation_id, include_pending=True)}
+        return row, messages, current, links
+
+
 def expire_turn(session, conversation_id):
     session.execute(update(Message).where(
         Message.conversation_id == conversation_id, Message.status == "streaming",
@@ -55,47 +121,54 @@ def _check_replay(session, owner_id, turn_id):
 
 def _completed_pairs(conversation_id):
     user = aliased(Message)
-    return select(Message.seq, user.content, Message.content).join(
+    return select(Message.seq, user.content, Message.content, Message.outbound_sources).join(
         user, (user.turn_id == Message.turn_id) & (user.role == "user")
         & (user.conversation_id == Message.conversation_id) & (user.status == "completed"),
-    ).where(Message.conversation_id == conversation_id, Message.role == "assistant", Message.status == "completed")
+    ).where(Message.conversation_id == conversation_id, Message.role == "assistant", Message.status == "completed",
+            Message.outbound_sources.is_not(None))
 
 
-def _learning_context(session, row, summarize, allow_measurements):
-    completed = _completed_pairs(row.conversation_id)
-    if not allow_measurements:
-        cutoff = session.scalar(select(func.min(Message.seq)).join(RunLink).where(
-            Message.conversation_id == row.conversation_id, RunLink.run_id.is_not(None),
-        ))
-        if cutoff is not None:
-            # Text remains in G2; without renewed permission only pre-run
-            # complete pairs and summaries that cannot include measurements leave the host.
-            completed = completed.where(Message.seq < cutoff)
-            summarize = summarize and row.summary_through < cutoff
-    recent = session.execute(completed.order_by(Message.seq.desc()).limit(6)).all()
-    older = []
-    if summarize and len(recent) == 6:
-        older = session.execute(completed.where(
-            Message.seq > row.summary_through, Message.seq < recent[-1][0],
-        ).order_by(Message.seq).limit(6)).all()
-    return LearningWindow(row.summary if summarize else {}, row.summary_through, recent, older)
+def _allowed_pairs(session, query, permits):
+    rows = session.execute(query, execution_options={"yield_per": 24})
+    try:
+        return list(islice(((seq, question, answer, provenance["sources"])
+                            for seq, question, answer, provenance in rows if permits(provenance)), 6))
+    finally:
+        rows.close()
 
 
-def save_summary(factory, owner_id, conversation_id, message_id, expected, through, summary):
+def learning_window(factory, owner_id, conversation_id, config, settings):
+    with factory() as session:
+        row = owned_conversation(session, owner_id, conversation_id)
+        permits = OutboundAccess(session, owner_id, config, settings)
+        completed = _completed_pairs(row.conversation_id)
+        recent = _allowed_pairs(session, completed.order_by(Message.seq.desc()), permits)
+        summarize = config.get("ASSISTANT_CHAT_SUMMARY_ENABLED") is True
+        keep_summary = summarize and permits(row.summary_sources)
+        older = []
+        if summarize and len(recent) == 6:
+            older = _allowed_pairs(session, completed.where(
+                Message.seq > (row.summary_through if keep_summary else 0), Message.seq < recent[-1][0],
+            ).order_by(Message.seq), permits)
+        return LearningWindow(row.summary if keep_summary else {}, row.summary_through, recent, older,
+                              {tuple(item) for item in row.summary_sources["sources"]} if keep_summary else set())
+
+
+def save_summary(factory, owner_id, conversation_id, message_id, expected, through, summary, provenance):
     with factory.begin() as session:
         return session.execute(update(Conversation).where(
             Conversation.conversation_id == conversation_id, Conversation.owner_id == owner_id,
-            Conversation.summary_through == expected, Conversation.summary_through < through,
+            Conversation.summary_through == expected,
             select(Message.message_id).where(
                 Message.message_id == message_id, Message.conversation_id == conversation_id,
                 Message.status == "streaming",
             ).exists(),
-        ).values(summary=summary, summary_through=through)).rowcount == 1
+        ).values(summary=summary, summary_through=through, summary_sources=provenance)).rowcount == 1
 
 
-def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_model, summarize, *, cases=(), allow_measurements=False):
+def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_model, *, cases=()):
     try:
-        with factory.begin() as session:
+        with _chat_write(factory, allow_replay=True) as session:
             row = owned_conversation(session, owner_id, conversation_id, lock=True) if conversation_id else None
             _check_replay(session, owner_id, turn_id)
             if row:
@@ -110,7 +183,6 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
                 last_seq = session.scalar(select(func.max(Message.seq)).where(
                     Message.conversation_id == conversation_id,
                 )) or 0
-                context = _learning_context(session, row, summarize, allow_measurements)
                 row.updated_at = func.now()
             else:
                 conversation_id = uuid4().hex
@@ -118,7 +190,7 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
                                    title=" ".join(question.split())[:120])
                 session.add(row)
                 session.flush()
-                last_seq, context = 0, LearningWindow({}, 0, [], [])
+                last_seq = 0
             message_id = uuid4().hex
             session.add_all([
                 Message(message_id=uuid4().hex, conversation_id=conversation_id, turn_id=turn_id,
@@ -127,12 +199,10 @@ def accept_turn(factory, owner_id, conversation_id, turn_id, question, resolve_m
                 Message(message_id=message_id, conversation_id=conversation_id, turn_id=turn_id,
                         seq=last_seq + 2, role="assistant", content="", status="streaming"),
             ])
-        return conversation_id, message_id, context, settings
-    except IntegrityError as error:
+        return conversation_id, message_id, settings
+    except IntegrityError:
         # Concurrent first sends can both miss the replay until the unique key arbitrates.
-        if getattr(getattr(error.orig, "diag", None), "constraint_name", None) != "uq_assistant_messages_turn_role":
-            raise
-        with factory() as session:
+        with _chat_write(factory) as session:
             _check_replay(session, owner_id, turn_id)
         raise DuplicateTurn(None) from None
 
@@ -143,19 +213,21 @@ def turn_status(factory, message_id):
 
 
 def append_delta(factory, message_id, text):
-    with factory.begin() as session:
+    with _chat_write(factory) as session:
         result = session.execute(update(Message).where(
             Message.message_id == message_id, Message.status == "streaming",
         ).values(content=Message.content + text, updated_at=func.now()))
         return result.rowcount == 1
 
 
-def finish_turn(factory, message_id, status, *, knowledge_ids=()):
-    with factory.begin() as session:
+def finish_turn(factory, message_id, status, *, knowledge_ids=(), provenance=None, draft_case_id=None):
+    with _chat_write(factory) as session:
         changed = session.scalar(update(Message).where(
             Message.message_id == message_id, Message.status == "streaming",
         ).values(status=status, updated_at=func.now(),
-                 knowledge_ids=list(knowledge_ids) if status == "completed" else []).returning(Message.status))
+                 knowledge_ids=list(knowledge_ids) if status == "completed" else [],
+                 outbound_sources=provenance if status == "completed" else None,
+                 draft_case_id=draft_case_id if status == "completed" else None).returning(Message.status))
         return changed or session.scalar(select(Message.status).where(Message.message_id == message_id))
 
 

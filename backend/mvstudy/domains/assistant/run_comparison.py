@@ -1,11 +1,36 @@
 """Compare two authorized native PNGs without running either experiment again."""
 
-from PIL import ImageChops
+from time import monotonic
 
+from PIL import ImageChops
+from sqlalchemy.exc import DBAPIError
+
+from mvstudy.domains.cases import CatalogError
+from mvstudy.domains.experiments import RunError, require_access
+from mvstudy.domains.platform import load_current_actor
+
+from .events import limit_wait
 from .measurements import (
-    OPERATIONS, _box, _pixels, input_image, measure_pixels, outbound_measurement, read_run_output,
-    resolve_run, supported_algorithm,
+    OPERATIONS, _box, _pixels, input_image, measure_pixels, measure_run, outbound_measurement, read_run_output,
+    resolve_run, supported_algorithm, unavailable,
 )
+from .turns import AssistantError
+
+
+def measure_targets(factory, actor, secret, conversation_id, targets, region, operations):
+    try:
+        owner_id = require_access(actor)
+        with factory() as session:
+            limit_wait(session, monotonic() + 8)
+            actor = load_current_actor(session, owner_id)
+            if len(targets) == 2:
+                return compare_runs(session, actor, secret, conversation_id, targets, region, operations)
+            run, selection = resolve_run(session, actor, secret, conversation_id, targets[0])
+            return {"items": [measure_run(session, actor, run, selection, region, operations)]}
+    except (CatalogError, RunError) as error:
+        raise AssistantError(error.code, str(error), error.status) from error
+    except (DBAPIError, OSError):
+        raise unavailable() from None
 
 
 def compare_runs(session, actor, secret, conversation, targets, region=None, operations=OPERATIONS):
