@@ -64,7 +64,7 @@ node tests/assistant_live_teaching.playwright.cjs http://127.0.0.1:19147 <私有
 
 ```powershell
 python -m pytest -q tests/test_assistant_experiment_draft.py tests/test_assistant_citations.py tests/test_assistant_compare_runs.py tests/test_assistant_measure_run.py tests/test_assistant_discovery.py backend/mvstudy/domains/assistant/test_learning_context.py
-python -m pytest -q backend/mvstudy/domains/assistant/test_deepseek_chat.py tools/p0_acceptance
+python -m pytest -q backend/mvstudy/domains/assistant/test_deepseek_chat.py tools/p0_acceptance tests/test_assistant_experiment_draft.py::test_parameters_only_without_draft_uses_general_teaching -p no:cacheprovider --tb=short
 python tools/p0_acceptance/model_check.py
 python tools/check_layout.py
 ```

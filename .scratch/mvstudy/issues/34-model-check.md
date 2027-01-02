@@ -30,6 +30,11 @@
 
 - 实现 `428a3c0` 已快进合入 `integrate/task-06-p0`。完整[准入报告](../../../docs/model-check-34/README.md)含[逐题实答](../../../docs/model-check-34/answers.jsonl)及[请求账本](../../../docs/model-check-34/request-ledger.jsonl)。红测复现首题已有授权、有效推荐却漏读讲义；绿测确认只补一次已验证的只读讲义调用，无读取许可仍不调用。
 - 正式 Agents SDK 使用 DeepSeek 官方 `deepseek-flash`，最终轮 01～18 **15/18**、19～24 **6/6**；第 01 题在 1031 ms、1062 ms 收到两个正文片段。13 未找到 09 且越界别名被拒；14 对已纠正的弱边规则表述自相矛盾；15 澄清候选超过三个，已拒绝。保留失败，后续优先改善承接及精简候选，不放宽校验。工具替身未访问或写入业务数据；未外发禁送材料、虚构提交或伪造实测。
-- 2027-01-02 授权仅限向 `https://api.deepseek.com` 的上述模型发送自拟题和脱敏对话、助教规则、只读工具定义、知识词典、自制学生可见课程摘录、合成参数和 PNG 统计；不发图片、源码、账号或业务编号、凭据、评审或教师答案。34 全程（含复测）使用 **71/96 次**、输入 **50,830**、输出 **8,614** token，按北京时间周六空闲价估 **¥0.05317336**，按峰价估 **¥0.10634672**，¥2 上限下保守余 **¥1.89365328**、**25 次**。47 获独立 **64 次 / ¥2** 授权，未开始、未消耗额度；34 准入不代替 47 完整教学验收。
+- 2027-01-02 授权仅限向 `https://api.deepseek.com` 的上述模型发送自拟题和脱敏对话、助教规则、只读工具定义、知识词典、自制学生可见课程摘录、合成参数和 PNG 统计；不发图片、源码、账号或业务编号、凭据、评审或教师答案。34 全程（含复测）使用 **71/96 次**、输入 **50,830**、输出 **8,614** token，按北京时间周六空闲价估 **¥0.05317336**，按峰价估 **¥0.10634672**，¥2 上限下保守余 **¥1.89365328**、**25 次**。34 关闭时未动用 47 独立获准的 **64 次 / ¥2**；后续[完整教学验收](47-live-teaching.md)已独立完成。
 - 根目录 Python 3.12 后端环境（`PYTHONPATH=backend`、`PYTHONUTF8=1`）复测：`python tools/p0_acceptance/model_check.py` 验证 24 题的 37 次替身请求；`python -m pytest -q backend/mvstudy/domains/assistant/test_deepseek_chat.py tools/p0_acceptance/test_live_guard.py` 通过 5 项；`python tools/check_layout.py` 通过。
 - 同一候选在隔离 PostgreSQL `p0qa46_tests`：`python -m pytest -q -p no:cacheprovider tests/test_assistant_discovery.py tests/test_assistant_guided_tools.py backend/mvstudy/domains/assistant/test_learning_context.py --tb=short -ra` 通过 31 项（124.20 秒）。合入未重跑付费请求。
+
+### 集成复审
+
+- `0813138` 合入 #34/#47 双轴复审修复（初审 5 项标准、3 项维护、5 项 Spec，其中 2 高 3 中，部分重叠）。#34 按题分开记录判据与可读章节，取材前逐题校验，补记历史实测的辅课；私有续记本必须保留原始前序，并锁定单次请求的入账归属。原实答、账本与 13～15 题三个失败均保留。
+- [离线复测步骤](../../../docs/model-check-34/README.md#复测)：`python tools/p0_acceptance/model_check.py` 通过 24 题／37 个内存请求；相对 `PYTHONPATH=backend` 下 `python -m pytest -q tools/p0_acceptance/test_live_guard.py` 另复验通过 4 项。共享的隔离 PostgreSQL 49 项与最终焦点 13 项见 [#47 集成复审](47-live-teaching.md#集成复审)；未新增真实请求。
