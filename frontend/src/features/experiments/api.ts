@@ -11,9 +11,6 @@ export type ParamRule = {
   maximum?: number
   default?: ParamValue
 }
-type ParamConstraint = { field: string; message: string } & (
-  { kind: 'gt' | 'lte'; other: string } | { kind: 'odd' }
-)
 export type Algorithm = {
   algorithm_id: string
   algorithm_version: string
@@ -22,7 +19,6 @@ export type Algorithm = {
     properties: { params: { properties: Record<string, ParamRule> } }
   }
   timeout_s: number
-  param_constraints?: ParamConstraint[]
 }
 export type Catalog = {
   items: Algorithm[]

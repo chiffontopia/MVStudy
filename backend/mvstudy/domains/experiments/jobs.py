@@ -77,12 +77,7 @@ def catalog(session: Session, actor: dict, case_id=None, version=None) -> dict:
             else:
                 unavailable.append({**key, "name": spec["name"] if spec else key["algorithm_id"]})
     public = ("algorithm_id", "algorithm_version", "name", "input_schema", "output_schema", "timeout_s")
-    result = {"items": [
-        {key: spec[key] for key in public} | {"param_constraints": [
-            {key: value for key, value in rule.items() if key != "error"} for rule in registry.param_constraints(spec)
-        ]}
-        for spec in specs
-    ]}
+    result = {"items": [{key: spec[key] for key in public} for spec in specs]}
     if unavailable:
         result["unavailable"] = unavailable
     return result

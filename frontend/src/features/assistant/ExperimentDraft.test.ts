@@ -28,7 +28,6 @@ test("案例与口头操作共享一张方案；手调不发送，迟到建议�
     if (url.startsWith("/api/cases")) return Response.json({ ...canny, title: "Canny 边缘检测", materials: [], items: [] });
     if (url.startsWith("/api/algorithms?")) return Response.json({ items: [{ algorithm_id: "canny", algorithm_version: "1",
       name: "Canny 边缘检测",
-      param_constraints: [{ kind: "gt", field: "high", other: "low", message: "高阈值须高于 A1 的下限。" }],
       input_schema: { properties: { params: { properties: {
         low: { ...rule, description: "低阈值", default: 50 }, high: { ...rule, description: "高阈值", default: 150 },
       } } } } }, ...(multiple ? [{ algorithm_id: "sobel", algorithm_version: "1", name: "Sobel 边缘检测",
@@ -65,9 +64,9 @@ test("案例与口头操作共享一张方案；手调不发送，迟到建议�
   expect(high.element.value).toBe("150");
   expect(wrapper.get('[aria-label="实验方案"]').text()).toContain("150");
   await high.setValue("50");
-  expect(wrapper.text()).toContain("高阈值须高于 A1 的下限。");
+  expect(wrapper.text()).toContain("高阈值必须大于低阈值。");
   await high.setValue("120");
-  expect(wrapper.text()).not.toContain("高阈值须高于 A1 的下限。");
+  expect(wrapper.text()).not.toContain("高阈值必须大于低阈值。");
   expect(wrapper.get('[aria-label="实验方案"]').text()).toContain("120");
   expect(posts).toHaveLength(1);
   await wrapper.get("textarea").setValue("把高阈值改为 80");

@@ -71,8 +71,10 @@ def test_only_explicit_current_selection_can_create_a_linked_run(course_chat):
     assert run_forever(once=True) == 0  # Real worker registers the deployed algorithms in this isolated database.
     choice = choose(client, student, sample=True)
     incomplete = client.post(ACTIONS, headers=student, json=choice | {"params": {"high": 80}})
+    bad_order = client.post(ACTIONS, headers=student, json=choice | {"params": {"low": 50, "high": 50}})
     old = prepare(client, student, choice)
     assert incomplete.status_code == 400
+    assert (bad_order.status_code, bad_order.json["error"]["message"]) == (400, "低阈值必须小于高阈值。")
     assert client.get("/api/runs", headers=student).json["items"] == []
     assert client.post(ACTIONS, headers=student, json=choice).status_code == 409
     revised = prepare(client, student, choice | {"action_id": old["action_id"], "expected_revision": old["revision"],

@@ -37,7 +37,7 @@
 | A2 POST /runs | 实验页、6；有 case.read 和 run.create。{case_id:"edge-case",version:1,algorithm_id:"edge",algorithm_version:"1",input_file_id:"img1",params:{low:50,high:150}}，课堂情境可附本人所属的 class_id | 202 {run_id:"r1",status:"queued"} | 400 invalid_params；404 not_found（文件、班级或绑定）；413 payload_too_large；503 service_unavailable（未部署） |
 | A3 GET /runs/{run_id}；GET /runs | 实验页、6；按当前账号取单条或个人记录，列表可筛案例版本 | {run_id:"r1",status:"succeeded",outputs:[{file_id:"out1",label:"边缘图"}],elapsed_ms:320,error:null}；列表 items 同型 | 404 not_found；超时查询仍为 200，status:"failed",outputs:[],error:{code:"timeout",message:"运行超时"} |
 
-A1 和 A3 需要 `case.read`。案例筛选必须同时传 `case_id`、`version`。C2 可以绑定已登记、尚未部署的版本；A1 的 `items` 只给可运行版本，筛选案例时另以可选的 `unavailable:[{algorithm_id,algorithm_version,name}]` 标明未部署项。没有绑定的阅读版返回空清单。每项的 `param_constraints` 可用于即时表单反馈：`{kind,field,message,other?}`；`gt` 要求 field 大于 other，`lte` 要求 field 不大于 other，`odd` 要求 field 是奇数。A2 最终校验。
+A1 和 A3 需要 `case.read`。案例筛选必须同时传 `case_id`、`version`。C2 可以绑定已登记、尚未部署的版本；A1 的 `items` 只给可运行版本，筛选案例时另以可选的 `unavailable:[{algorithm_id,algorithm_version,name}]` 标明未部署项。没有绑定的阅读版返回空清单。
 
 A3 在 queued/running 时 outputs=[]、elapsed_ms=null、error=null；成功后经 F1 取产物。实验页的 `GET /runs/{run_id}/outputs/{file_id}` 还会检查文件确属该运行。input_schema 采用 JSON Schema 描述输入文件及 params；3 号负责参数间限制和版本校验。这里的 edge/1 是水平梯度双阈值样例；各算法以实际登记值为准。
 
