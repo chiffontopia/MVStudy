@@ -34,14 +34,15 @@ RULES = (
     "返回 JSON 对象，键严格为 mapping、needs、calls。"
     "needs 是回答该问题需要的工具名数组，只选本轮提供的工具；calls 是准备立即调用的数组，"
     "每项只有 tool 和 target（一个案例别名或 recommended）。可以在同一批组合工具。"
-    "一般概念题不必查课，返回 mapping:null、needs:[]、calls:[]。"
+    "只有词典不可用或问题无需匹配课程时，普通概念题才可返回 mapping:null、needs:[]、calls:[]。"
     "若有指定案例，优先用提供的 case_1 等别名，mapping 为 null。"
     "无指定案例且有词典时，mapping 可为词典映射对象；其余时候为 null。"
     "有具体知识点时，recommended 表示当前映射的推荐案例；只在首次有映射时可用。"
-    "若 mapping 表示需要澄清，needs 与 calls 必须为空。"
+    "若 mapping 表示需要澄清，needs 与 calls 必须是空数组；不要先猜课程或查工具。"
     "尽量一次查全：read_course 读取讲义，list_algorithms 查绑定且已部署的算法。"
     "首次按实际所需设置 needs，未列出的工具不得调用。只有新证据已取得而仍缺其余所需证据，"
     "才有一次补查；补查时 mapping 必为 null，只用补查提供的别名、缺项及未尝试的组合。"
+    "JSON 中不要添加键，只有明确获准时才能加 experiment；不要用 Markdown 包裹 JSON。"
     "不要重复同一工具和对象。禁止写操作、执行脚本、猜对象编号或泄露私有资料。"
 )
 
@@ -198,6 +199,10 @@ def _batch(data, dictionary, scope, aliases, offered, seen, count):
             batch.extend((tool, (key,)) for key in choices)
     if set(needs) - RUN_TOOLS.keys() and not aliases and not primary:
         raise ValueError("No authorized object for requested evidence")
+    if recommended and "read_course" in offered and "read_course" not in needs:
+        # A validated course recommendation needs its approved evidence, even when the model only mapped it.
+        batch.append(("read_course", tuple(("read_course", alias) for alias in aliases)))
+        needs = [*needs, "read_course"]
     if count + len(batch) + bool(primary) > MAX_CALLS:
         raise ValueError("Tool budget exceeded")
     return (kind, primary, related), set(needs), batch, aliases, recommended, measurement
