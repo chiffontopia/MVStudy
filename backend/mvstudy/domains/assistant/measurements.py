@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 from io import BytesIO
 from itertools import islice
+import re
 from time import monotonic
 
-from flask import current_app, jsonify, request
 from PIL import Image, ImageChops
 from sqlalchemy.exc import DBAPIError
 
@@ -36,8 +36,17 @@ COURSE_HINTS = {"cv-04-binary-segment": "阈值 反选",
 class RunEvidenceScope:
     conversation_id: str
     secret: str
-    target: dict | None  # None with an advertised scope means the student must choose a card.
-    case: dict | None = None
+    targets: tuple
+    cases: tuple = ()
+    comparison: bool = False
+
+    @property
+    def tool(self):
+        return "compare_runs" if self.comparison else "measure_run"
+
+    @property
+    def alias(self):
+        return "pair_1" if self.comparison else "run_1"
 
 
 def target_input(target):
@@ -46,6 +55,15 @@ def target_input(target):
             or ("receipt" in target and (not isinstance(target["receipt"], str) or len(target["receipt"]) > 8192))):
         raise AssistantError("invalid_target", "请指定同一会话中的运行。")
     return target
+
+
+def run_targets(targets, *, minimum=0):
+    if not isinstance(targets, list) or not minimum <= len(targets) <= 2:
+        raise AssistantError("invalid_target", "请选择同一会话中的一项或两项运行。")
+    targets = tuple(map(target_input, targets))
+    if len(targets) == 2 and targets[0]["run_id"] == targets[1]["run_id"]:
+        raise AssistantError("invalid_target", "对比需要两项不同的运行。")
+    return targets
 
 
 def region_input(region):
@@ -97,16 +115,16 @@ def _ratio(value, denominator):
     return {"value": value / denominator if denominator else None, "unit": "ratio", "denominator": denominator}
 
 
-def _input_image(session, actor, selection, size):
+def input_image(session, actor, selection, size):
     if selection is None:
-        return None, "receipt_missing"
+        return None, "receipt_missing", None
     original = read_file(session, actor, selection["input_file_id"])
     if original is None:
-        return None, "input_unavailable"
+        return None, "input_unavailable", None
     image = _decode(original[1], input_image=True)
     if image.size != size:
         raise unavailable()
-    return image, "verified"
+    return image, "verified", original[1]
 
 
 def resolve_run(session, actor, secret, conversation_id, target):
@@ -125,26 +143,39 @@ def resolve_run(session, actor, secret, conversation_id, target):
     return run, selection
 
 
-def run_evidence_scope(factory, owner, secret, conversation_id, target, enabled, deadline):
-    if not (conversation_id and (target or enabled)):
+def run_evidence_scope(factory, owner, secret, conversation_id, targets, enabled, deadline, question):
+    comparison = len(targets) == 2 or bool(re.search(
+        r"(?:对比|比较|差别|差异|区别).{0,12}(?:实验|运行|这两次|前后两次|第[一二12]次)|"
+        r"(?:实验|运行|这两次|前后两次|第[一二12]次).{0,12}(?:对比|比较|差别|差异|区别)|"
+        r"(?:第一次|第1次).{0,12}(?:第二次|第2次)|(?:第二次|第2次).{0,12}(?:第一次|第1次)",
+        question,
+    ))
+    if not (conversation_id and (targets or enabled)):
         return None
     try:
         with factory() as session:
             limit_wait(session, deadline)
             owned_conversation(session, owner, conversation_id)
             actor = load_current_actor(session, owner)
-            implicit = target is None
-            if target is None:
+            implicit = not targets
+            if implicit:
                 if not actor or "case.read" not in actor["permissions"]:
                     return None
-                links = list(islice(linked_runs(session, conversation_id), 2))
+                links = list(islice(linked_runs(session, conversation_id), 3 if comparison else 2))
                 if not links:
-                    return None
-                if len(links) != 1:
-                    return RunEvidenceScope(conversation_id, secret, None)
-                target = {"run_id": links[0].run_id}
+                    return RunEvidenceScope(conversation_id, secret, (), comparison=True) if comparison else None
+                if comparison:
+                    ordinals = re.search(r"(?:第([一二12])次).{0,12}(?:第([一二12])次)", question)
+                    if ordinals and len(links) >= 2 and ordinals[1] != ordinals[2]:
+                        indexes = {"一": 0, "1": 0, "二": 1, "2": 1}
+                        links = [links[indexes[ordinals[1]]], links[indexes[ordinals[2]]]]
+                    elif len(links) != 2 or not re.search(r"这两次|(?:前后|这)两(?:个|项|次)(?:实验|运行)", question):
+                        return RunEvidenceScope(conversation_id, secret, (), comparison=True)
+                elif len(links) != 1:
+                    return RunEvidenceScope(conversation_id, secret, ())
+                targets = tuple({"run_id": link.run_id} for link in links)
             try:
-                run, _ = resolve_run(session, actor, secret, conversation_id, target)
+                runs = [resolve_run(session, actor, secret, conversation_id, target)[0] for target in targets]
             except (CatalogError, RunError) as error:
                 if implicit and error.status in {401, 403, 404}:
                     return None
@@ -155,9 +186,10 @@ def run_evidence_scope(factory, owner, secret, conversation_id, target, enabled,
         raise unavailable() from None
     if not enabled:
         return None
-    source = run["source"]
-    case = {key: source[key] for key in ("case_id", "version")}
-    return RunEvidenceScope(conversation_id, secret, target, case)
+    sources = tuple(dict.fromkeys((run["source"]["case_id"], run["source"]["version"]) for run in runs))
+    cases = tuple({"case_id": case_id, "version": version} for case_id, version in sources
+                  if sum(source[0] == case_id for source in sources) == 1)
+    return RunEvidenceScope(conversation_id, secret, targets, cases, comparison)
 
 
 def outbound_measurement(item):
@@ -165,31 +197,46 @@ def outbound_measurement(item):
     return {key: item[key] for key in ("size", "region", "metrics", "histograms", "input_basis") if key in item}
 
 
-def measure_run(session, actor, run, selection, region=None, operations=OPERATIONS):
-    """Single-run G5 calculation shared by card requests and G3 tools."""
+def read_run_output(session, actor, run):
     if run["status"] != "succeeded":
         raise AssistantError("run_not_succeeded", "仅可测量已成功的运行。", 409)
     if len(run["outputs"]) != 1:
         raise unavailable()
     run_id, file_id = run["run_id"], run["outputs"][0]["file_id"]
     try:
-        image = _decode(read_output(session, actor, run_id, file_id))
+        return _decode(read_output(session, actor, run_id, file_id))
     except RunError as error:
         if error.status == 404:
             raise unavailable() from None
         raise
+
+
+def supported_algorithm(run):
+    source = run["source"]
+    algorithm = source["algorithm_id"]
+    if (source["version"], source["algorithm_version"]) == (1, "1") and SCOPE.get(source["case_id"]) == algorithm:
+        return algorithm
+    return None
+
+
+def measure_run(session, actor, run, selection, region=None, operations=OPERATIONS):
+    """Single-run G5 calculation shared with the comparison."""
+    image = read_run_output(session, actor, run)
+    original, basis, _ = input_image(session, actor, selection, image.size) if supported_algorithm(run) else (None, None, None)
+    return measure_pixels(run, image, original, basis, region, operations)
+
+
+def measure_pixels(run, image, original, basis, region, operations):
     x, y, right, bottom = box = _box(image.size, region)
     width, height = image.size
     result = {
-        "run_id": run_id, "source": run["source"] | {"file_id": file_id},
+        "run_id": run["run_id"], "source": run["source"] | {"file_id": run["outputs"][0]["file_id"]},
         "size": {"width": width, "height": height},
         "region": {"x": x, "y": y, "width": right - x, "height": bottom - y},
         "metrics": {}, "histograms": {},
     }
-    source = run["source"]
-    algorithm = source["algorithm_id"]
-    if ((source["version"], source["algorithm_version"]) != (1, "1")
-            or SCOPE.get(source["case_id"]) != algorithm):
+    algorithm = supported_algorithm(run)
+    if algorithm is None:
         return result
     if image.mode != "L":
         raise unavailable()
@@ -198,7 +245,7 @@ def measure_run(session, actor, run, selection, region=None, operations=OPERATIO
         raise unavailable()
     crop = image if box == (0, 0, width, height) else image.crop(box)
     bins = full if crop is image else crop.histogram()
-    original, result["input_basis"] = _input_image(session, actor, selection, image.size)
+    result["input_basis"] = basis
     if algorithm == "equalize":
         if operations & {"pixels", "region"}:
             levels = [i for i, count in enumerate(bins) if count]
@@ -232,35 +279,3 @@ def measure_run(session, actor, run, selection, region=None, operations=OPERATIO
         result["metrics"] = {"edge_pixels": _pixels(bins[255]), "edge_density": _ratio(bins[255], sum(bins)),
                              "edge_share": _ratio(bins[255], full[255])}
     return result
-
-
-def register_measurements(api, actor_provider):
-    @api.post("/assistant/measurements")
-    def measurements():
-        body = request.get_json(silent=True)
-        if (not isinstance(body, dict) or body.keys() - {"conversation_id", "targets", "region", "operations"}
-                or not isinstance(body.get("conversation_id"), str) or not TOKEN.fullmatch(body["conversation_id"])):
-            raise AssistantError("invalid_params", "请提供会话编号和要测量的运行。")
-        targets = body.get("targets")
-        if not isinstance(targets, list) or len(targets) != 1:
-            raise AssistantError("invalid_target", "请选择一项运行。")
-        target, = map(target_input, targets)
-        region = region_input(body["region"]) if "region" in body else None
-        operations = body.get("operations", list(OPERATIONS))
-        if (not isinstance(operations, list) or not operations or len(operations) > len(OPERATIONS)
-                or any(not isinstance(operation, str) or operation not in OPERATIONS for operation in operations)
-                or len(set(operations)) != len(operations)):
-            raise AssistantError("invalid_operation", "此测量操作不受支持。")
-        actor = actor_provider()
-        try:
-            owner = require_access(actor)
-            with current_app.extensions["session_factory"]() as session:
-                limit_wait(session, monotonic() + 8)
-                actor = load_current_actor(session, owner)
-                run, selection = resolve_run(session, actor, current_app.config["JWT_SECRET"], body["conversation_id"], target)
-                item = measure_run(session, actor, run, selection, region, set(operations))
-        except (CatalogError, RunError) as error:
-            raise AssistantError(error.code, str(error), error.status) from error
-        except (DBAPIError, OSError):
-            raise unavailable() from None
-        return jsonify(items=[item])

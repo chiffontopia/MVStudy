@@ -92,7 +92,7 @@ def read_run_receipt(secret, actor, conversation_id, run_id, receipt):
 
 def linked_runs(session, conversation_id, *, include_pending=False):
     """Call only after verifying conversation ownership; no execution selection is stored here."""
-    query = select(RunLink).join(Message).where(Message.conversation_id == conversation_id)
+    query = select(RunLink).join(Message).where(Message.conversation_id == conversation_id).order_by(Message.seq)
     return session.scalars(query if include_pending else query.where(RunLink.run_id.is_not(None)))
 
 

@@ -22,7 +22,8 @@ from .chat_store import (
 from .guided_tools import GuidedEvidence, guided_turn
 from .experiment_draft import case_of, draft_input, draft_scope, register_experiment_inputs
 from .learning_context import refresh_summary, teaching_input
-from .measurements import register_measurements, run_evidence_scope, target_input
+from .measurement_routes import register_measurements
+from .measurements import run_evidence_scope, run_targets
 from .models import Conversation, Message
 from .run_actions import linked_runs, register_run_actions
 from .turns import AssistantError
@@ -63,11 +64,11 @@ def chat_input():
         raise AssistantError("invalid_params", "请输入 1～4000 字的课程问题。")
     message = message.strip()
     check_teaching_text(message)
-    targets = body.get("targets", [])
-    if not isinstance(targets, list) or len(targets) > 1 or targets and not conversation_id:
-        raise AssistantError("invalid_target", "请指定当前会话中的一项运行。")
+    targets = run_targets(body.get("targets", []))
+    if targets and not conversation_id:
+        raise AssistantError("invalid_target", "请指定当前会话中的运行。")
     return (conversation_id, turn_id, message, selected_cases(body.get("cases", []), IDENTIFIER),
-            draft_input(body.get("draft")), target_input(targets[0]) if targets else None)
+            draft_input(body.get("draft")), targets)
 
 
 def register_chat(api, actor_provider):
@@ -137,7 +138,7 @@ def register_chat(api, actor_provider):
     @api.post("/assistant/chat")
     def chat():
         owner_id = owner()
-        conversation_id, turn_id, question, cases, draft, target = chat_input()
+        conversation_id, turn_id, question, cases, draft, targets = chat_input()
         factory = current_app.extensions["session_factory"]
         excerpts_enabled = current_app.config.get("ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED") is True
         discovery_enabled = current_app.config.get("ASSISTANT_CHAT_DISCOVERY_ENABLED") is True
@@ -157,7 +158,7 @@ def register_chat(api, actor_provider):
             except (CatalogError, RunError) as error:
                 raise AssistantError(error.code, str(error), error.status) from error
         run_scope = run_evidence_scope(factory, owner_id, current_app.config["JWT_SECRET"], conversation_id,
-                                       target, measurements_enabled and not direct_draft, deadline)
+                                       targets, measurements_enabled and not direct_draft, deadline, question)
         try:
             conversation_id, message_id, context, settings = accept_turn(
                 factory, owner_id, conversation_id, turn_id, question,

@@ -4,8 +4,9 @@ import { fetchOutput, getRun, type Run } from "../experiments";
 import { measure, type Measurement, type RunTarget } from "./api";
 import RunMeasurement from "./RunMeasurement.vue";
 
-const props = defineProps<{ target: RunTarget; conversationId: string; canRerun: boolean; canAnalyze: boolean }>();
-defineEmits<{ rerun: []; analyze: [] }>();
+const props = defineProps<{ target: RunTarget; conversationId: string; canRerun: boolean; canAnalyze: boolean;
+  comparisonSlot?: string; canPickComparison?: boolean }>();
+defineEmits<{ rerun: []; analyze: []; pickComparison: [item: Measurement] }>();
 const run = ref<Run>();
 const measurement = ref<Measurement>();
 const measurementError = ref("");
@@ -18,7 +19,7 @@ const statusText = { queued: "排队中", running: "运行中", succeeded: "已�
 let view: AbortSignal;
 const timeout = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
 
-watch(() => [props.target.run_id, reload.value] as const, ([runId], _, onCleanup) => {
+watch([() => props.target.run_id, reload], ([runId], _, onCleanup) => {
   const controller = new AbortController();
   const { signal } = controller;
   view = signal;
@@ -54,7 +55,7 @@ watch(() => [props.target.run_id, reload.value] as const, ([runId], _, onCleanup
   void poll();
 }, { immediate: true });
 
-watch(() => [props.conversationId, props.target.run_id, props.target.receipt, run.value?.status, measureAgain.value] as const,
+watch([() => props.conversationId, () => props.target.run_id, () => props.target.receipt, () => run.value?.status, measureAgain],
   async ([conversationId, runId, receipt, status], _, onCleanup) => {
     measurement.value = undefined;
     measurementError.value = "";
@@ -110,6 +111,10 @@ async function download(fileId: string) {
       <p v-if="error" role="alert">{{ error }}</p>
       <button v-if="error" type="button" class="mv-btn" @click="reload++">重查状态</button>
       <button v-if="measurement" type="button" class="mv-btn" :disabled="!canAnalyze" @click="$emit('analyze')">分析结果</button>
+      <button v-if="measurement" type="button" class="mv-btn" :aria-pressed="!!comparisonSlot"
+              :disabled="!comparisonSlot && !canPickComparison" @click="$emit('pickComparison', measurement)">
+        {{ comparisonSlot ? `移除 ${comparisonSlot}` : '加入对比' }}
+      </button>
       <button v-if="canRerun" type="button" class="mv-btn" @click="$emit('rerun')">新建运行方案</button>
     </div>
   </section>

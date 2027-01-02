@@ -48,6 +48,16 @@ export type Measurement = {
   metrics: Record<string, { value: number | null; unit: "px" | "ratio" | "gray" | "levels"; denominator?: number }>;
   histograms: Partial<Record<"input" | "output", number[]>>;
 };
+export type RunComparisonResult = {
+  items: [Measurement, Measurement];
+  comparison: {
+    scope: "output_only" | "binary_mask" | "aligned_gray";
+    reason?: "size_mismatch" | "output_semantics" | "input_unverified" | "input_mismatch" | "polarity_mismatch";
+    metrics: Measurement["metrics"];
+    attribution: { kind: "unverified" | "same_parameters" | "multiple_parameters" }
+      | { kind: "single_parameter"; parameter: string; from: ParamValue; to: ParamValue };
+  };
+};
 
 export type Transcript = Conversation & { messages: Message[] };
 
@@ -125,7 +135,19 @@ export async function measure(conversationId: string, target: RunTarget, signal:
   })).json();
 }
 
-export const toolLabels = { find_cases: "查找案例", read_course: "读取讲义", list_algorithms: "查询算法", measure_run: "测量结果" };
+export async function compareRuns(conversationId: string, targets: RunTarget[], region: Measurement["region"] | undefined,
+                                  signal: AbortSignal): Promise<RunComparisonResult> {
+  const result: unknown = await (await request("/measurements", { method: "POST", signal: actionSignal(signal),
+    body: JSON.stringify({ conversation_id: conversationId, targets, ...(region ? { region } : {}) }),
+  })).json();
+  if (!isComparison(result) || result.items.some((item, index) => item.run_id !== targets[index].run_id)) {
+    throw new ChatError("未取得所选的 A/B 产物。");
+  }
+  return result;
+}
+
+export const toolLabels = { find_cases: "查找案例", read_course: "读取讲义", list_algorithms: "查询算法", measure_run: "测量结果",
+  compare_runs: "对比实验" };
 export const toolStatuses = {
   running: "进行中", available: "完成", partial: "仅找到部分依据", no_evidence: "未找到依据",
   material_missing: "课程材料缺失", not_deployed: "算法未部署",
@@ -138,11 +160,22 @@ type TurnEvent =
   | { type: "delta"; text: string }
   | { type: "citation"; citation: Citation }
   | { type: "measurement"; measurement: Measurement }
+  | { type: "comparison"; result: RunComparisonResult }
   | { type: "tool"; progress: ToolProgress }
   | { type: "draft"; proposal: DraftProposal }
   | { type: "completed"; status: "completed" | "stopped"; notices: EvidenceNotice[] };
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
+function isComparison(value: unknown): value is RunComparisonResult {
+  const result = value as RunComparisonResult | undefined;
+  return Array.isArray(result?.items) && result.items.length === 2
+    && result.items[0]?.run_id !== result.items[1]?.run_id
+    && result.items.every(item => identifier.test(item?.run_id ?? "") && item.region && item.size
+      && identifier.test(item.source?.file_id ?? "") && item.metrics && item.histograms)
+    && ["output_only", "binary_mask", "aligned_gray"].includes(result.comparison?.scope)
+    && !!result.comparison.metrics && !!result.comparison.attribution;
+}
+
 function isCitation(value: Citation) {
   return typeof value.case_id === "string" && identifier.test(value.case_id)
     && Number.isSafeInteger(value.version) && value.version > 0
@@ -206,6 +239,12 @@ export async function streamTurn(
                    && identifier.test(payload.measurement?.run_id ?? "") && payload.measurement?.region
                    && payload.measurement?.source && payload.measurement?.metrics && payload.measurement?.histograms) {
           onEvent({ type: "measurement", measurement: payload.measurement });
+        } else if (event === "artifact.created" && payload.kind === "run_comparison") {
+          const comparison: unknown = payload.comparison;
+          if (isComparison(comparison) &&
+              (input.targets?.length !== 2 || comparison.items.every((item, i) => item.run_id === input.targets![i].run_id))) {
+            onEvent({ type: "comparison", result: comparison });
+          }
         } else if (event === "action.required" && payload.kind === "experiment_draft") {
           const { base_revision, case: selection, params, apply } = payload;
           if (base_revision === null && typeof selection?.case_id === "string" && identifier.test(selection.case_id)

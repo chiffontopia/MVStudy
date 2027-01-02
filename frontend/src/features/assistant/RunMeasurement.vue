@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import type { Measurement } from "./api";
 
-const props = defineProps<{ result: Measurement; followup?: boolean }>();
+const props = defineProps<{ result: Measurement; followup?: boolean; comparison?: boolean }>();
 const number = new Intl.NumberFormat("zh-CN");
 const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumSignificantDigits: 4 });
 const units = { px: " 像素", gray: "", levels: " 级", ratio: "" };
@@ -39,7 +39,7 @@ const charts = computed(() => Object.entries(props.result.histograms).map(([sour
 <template>
   <section class="result-measurement" :aria-label="followup ? '本轮实测' : '基础统计'">
     <header>
-      <h4>{{ followup ? '本轮实测' : metrics.length || charts.length ? '基础统计' : '产物尺寸' }}</h4>
+      <h4 v-if="!comparison">{{ followup ? '本轮实测' : metrics.length || charts.length ? '基础统计' : '产物尺寸' }}</h4>
       <span>{{ regionShown }}</span>
       <a v-if="followup" :href="'#result-' + result.run_id">查看产物</a>
     </header>

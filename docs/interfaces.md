@@ -154,4 +154,6 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 
 单项返回 `{items: [{run_id, source, size, region, metrics, histograms, input_basis?}]}`。来源给出运行真实使用的案例、算法版本及产物编号；坐标由原始 PNG 尺寸决定，`histograms.input/output` 按灰度 0～255 排列，空档计零。指标字典的每项为 `{value, unit, denominator?}`；`ratio` 为 0～1 的比值，显示时可转百分数。操作名为 `pixels`、`histogram`、`region`、`difference`；省略则取案例可证项。真回执过期与缺回执同样降级为仅输出；F1 原图不可读时标记 `input_unavailable`，不推定实参。A3 HTTP 原契约不变。
 
-G3 的 `measure_run` 只解析同一会话的运行别名；一项可唯一选取，多项须先明确选择。默认关闭的 `ASSISTANT_CHAT_MEASUREMENTS_ENABLED` 单独控制指标外发，只传测量口径和数值。卡片自动统计走 G5 本地路由，不调用模型。G3 通过 `artifact.created`（`kind: "run_measurement"`、`measurement` 为单项结果）即时显示实测，模型解释与数据凭据分开。
+两个 `targets` 按 **A（基准）→ B** 排序，`items` 保持同序。增加 `comparison: {scope, metrics, attribution, reason?}`，`scope` 为 `binary_mask`（04、08、11；`added_pixels`、`removed_pixels`、`net_pixels`）、`aligned_gray`（10；`changed_pixels`，直方图分列）或 `output_only`（仅分别展示）。位置差异要求同案例及算法版本、可核验的相同原图字节、相同原始尺寸、已知相同对齐及掩膜语义。净变化为新增减消失。不同尺寸、语义或极性、输入不能核验或不同，分别返回 `size_mismatch`、`output_semantics`、`polarity_mismatch`、`input_unverified`、`input_mismatch`，不计算位置差异。仅验明唯一改动时返回 `attribution: {kind: "single_parameter", parameter, from, to}`，其余为 `multiple_parameters`、`same_parameters` 或 `unverified`。
+
+G3 的 `measure_run`、`compare_runs` 只解析同一会话的运行别名；显式选择顺序优先，未选择且无法唯一解析时先问。默认关闭的 `ASSISTANT_CHAT_MEASUREMENTS_ENABLED` 控制指标外发，仅传口径、数值及改动类型（单一数值参数可带参数名和升降方向）；不传真实编号、回执、图片字节或实参。卡片和手动对比面板走 G5 本地路由，不调用模型。G3 通过 `artifact.created`（单项为 `kind: "run_measurement"`、`measurement`，两项为 `kind: "run_comparison"`、`comparison` 为完整 G5 响应）即时显示实测，模型解释与数据凭据分开。比较不调用 G4 或 A2。

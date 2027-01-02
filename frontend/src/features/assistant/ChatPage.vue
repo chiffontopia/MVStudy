@@ -3,11 +3,12 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ApiError, caseSourceAnchor, listCases, readCase } from "../cases";
 import { currentActor } from "../platform";
-import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, toolLabels, toolStatuses, type ToolProgress, type CaseReference, type CaseSelection, type Citation, type ChatInput, type Conversation, type EvidenceNotice, type Measurement, type Message, type RunSelection, type Transcript } from "./api";
+import { ChatError, deleteConversation, getConversation, listConversations, renameConversation, stopTurn, streamTurn, toolLabels, toolStatuses, type ToolProgress, type CaseReference, type CaseSelection, type Citation, type ChatInput, type Conversation, type EvidenceNotice, type Measurement, type Message, type RunComparisonResult, type RunSelection, type Transcript } from "./api";
 import ExperimentDraftCard from "./ExperimentDraftCard.vue";
 import ExperimentDraftPanel from "./ExperimentDraftPanel.vue";
 import ExperimentRunCard from "./ExperimentRunCard.vue";
 import RunMeasurement from "./RunMeasurement.vue";
+import RunComparison from "./RunComparison.vue";
 import RunConfirmation from "./RunConfirmation.vue";
 import { confirmationCandidate, useExperimentDraft, type Draft } from "./experimentDraft";
 import { useRunActions } from "./runActions";
@@ -50,6 +51,16 @@ const sources = ref<Record<string, Citation[]>>({});
 const caseNotices = ref<Record<string, EvidenceNotice[]>>({});
 const toolProgress = ref<Record<string, ToolProgress[]>>({});
 const measurements = ref<Record<string, Measurement>>({});
+const comparisons = ref<Record<string, RunComparisonResult>>({});
+const comparisonPicks = ref<Measurement[]>([]);
+const comparisonOpen = ref(false);
+const comparisonToggle = ref<HTMLButtonElement>();
+const comparisonHeading = ref<HTMLElement>();
+const comparisonTargets = computed(() => {
+  const conversation = current.value?.conversation_id;
+  return conversation && comparisonPicks.value.length === 2
+    ? comparisonPicks.value.map(item => runActions.target(conversation, item.run_id)) : undefined;
+});
 const activeMessage = computed(() => current.value?.messages.find(item => item.status === "streaming"));
 const owner = new AbortController();
 let view = new AbortController();
@@ -81,6 +92,29 @@ function progressLabels(turnId: string, streaming: boolean) {
 
 function runLink(item: Message) {
   return canReadCases.value ? runActions.link(item, !experimentCards.value[item.message_id]) : undefined;
+}
+
+function clearComparison() {
+  comparisons.value = {};
+  comparisonPicks.value = [];
+  comparisonOpen.value = false;
+}
+
+function comparisonSlot(runId: string) {
+  return ["A", "B"][comparisonPicks.value.findIndex(item => item.run_id === runId)];
+}
+
+function pickComparison(item: Measurement) {
+  if (comparisonSlot(item.run_id)) {
+    comparisonPicks.value = comparisonPicks.value.filter(pick => pick.run_id !== item.run_id);
+    comparisonOpen.value = false;
+  } else if (comparisonPicks.value.length < 2) comparisonPicks.value.push(item);
+}
+
+async function toggleComparison(open: boolean) {
+  comparisonOpen.value = open;
+  await nextTick();
+  (open ? comparisonHeading.value : comparisonToggle.value)?.focus();
 }
 
 function candidate(item: Draft) {
@@ -229,6 +263,7 @@ watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([c
   caseNotices.value = {};
   toolProgress.value = {};
   measurements.value = {};
+  clearComparison();
   confirmation.value = undefined;
   experiments.reset();
   preselecting.value = false;
@@ -242,7 +277,7 @@ watch(() => [props.chat, route.query.case_id, route.query.version] as const, ([c
 void refreshHistory();
 watch(canReadCases, allowed => {
   if (allowed) void refreshCases();
-  else { runActions.forget(); measurements.value = {}; }
+  else { runActions.forget(); measurements.value = {}; clearComparison(); }
 }, { immediate: true });
 
 // A reopened stream may not have detected the previous browser disconnect yet.
@@ -317,6 +352,7 @@ async function saveEdit() {
           caseNotices.value = {};
           toolProgress.value = {};
           measurements.value = {};
+          clearComparison();
           experiments.reset();
           attempt = undefined;
         }
@@ -338,6 +374,7 @@ async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
   const { signal } = view;
   let id: string | undefined;
   notice.value = "";
+  comparisonOpen.value = false;
   sending.value = true;
   const selected = prepare ? [prepare] : runId ? [] : picks.value.slice();
   const inferred = !selected.length ? referredExperiment(message) : undefined;
@@ -352,7 +389,8 @@ async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
   const conversation = current.value;
   const linked = !prepare && !selected.length && !inferred && conversation && (runId ? [runId] : conversation.messages
     .map(item => runLink(item)?.run_id).filter((id): id is string => !!id));
-  const targets = linked && linked.length === 1 ? [runActions.target(conversation!.conversation_id, linked[0])] : undefined;
+  const targets = !prepare && !runId && !inferred && comparisonTargets.value
+    || (linked && linked.length === 1 ? [runActions.target(conversation!.conversation_id, linked[0])] : undefined);
   if (attempt?.message !== message || JSON.stringify(attempt.draft) !== JSON.stringify(draftContext)
       || JSON.stringify(attempt.targets) !== JSON.stringify(targets)) {
     attempt = { turn_id: crypto.randomUUID(), message, ...(selected.length ? { cases: selection } : {}),
@@ -395,6 +433,10 @@ async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
         }
         else if (event.type === "citation") (sources.value[turnId] ??= []).push(event.citation);
         else if (event.type === "measurement" && canReadCases.value) measurements.value[turnId] = event.measurement;
+        else if (event.type === "comparison" && canReadCases.value) {
+          comparisons.value[turnId] = event.result;
+          comparisonPicks.value = event.result.items;
+        }
         else if (event.type === "draft") {
           const previous = origin && current.value?.messages.find(message => message.message_id === origin.messageId);
           if (copy && "case" in event.proposal) experiments.fork(item.message_id, copy);
@@ -497,8 +539,9 @@ async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
           <h2>向助教提问</h2>
         </div>
         <p v-else-if="loading && !current" class="chat-quiet">正在加载…</p>
-        <article v-for="item in current?.messages" :key="item.message_id" class="chat-message" :class="item.role"
-                 v-show="item.role === 'user' || item.status !== 'completed' || item.content || experimentCards[item.message_id] || runLink(item) || measurements[item.turn_id]">
+        <article v-for="item in current?.messages" :key="item.message_id" class="chat-message"
+                 :class="[item.role, { 'has-comparison': item.role === 'assistant' && comparisons[item.turn_id] }]"
+                 v-show="item.role === 'user' || item.status !== 'completed' || item.content || experimentCards[item.message_id] || runLink(item) || measurements[item.turn_id] || comparisons[item.turn_id]">
           <h2>{{ item.role === "user" ? "你" : "助教" }}</h2>
           <ul v-if="toolProgress[item.turn_id]?.length && item.role === 'assistant'" class="tool-progress"
               aria-label="查证进度" aria-live="polite">
@@ -507,6 +550,8 @@ async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
           <div v-if="item.role === 'assistant' && item.content" class="chat-reply" v-html="renderReply(item.content)" />
           <p v-else-if="item.content">{{ item.content }}</p>
           <RunMeasurement v-if="item.role === 'assistant' && measurements[item.turn_id]" followup :result="measurements[item.turn_id]" />
+          <RunComparison v-if="item.role === 'assistant' && comparisons[item.turn_id]" :conversation-id="current!.conversation_id"
+            :result="comparisons[item.turn_id]" />
           <div v-if="item.role === 'user' && liveCases[item.turn_id]?.length" class="message-cases" aria-label="本条消息引用的案例">
             <span v-for="source in liveCases[item.turn_id]" :key="source.case_id" class="case-label">{{ versionLabel(source) }}</span>
           </div>
@@ -533,6 +578,8 @@ async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
           </nav>
           <ExperimentRunCard v-if="runLink(item)?.run_id" :target="runActions.target(current!.conversation_id, runLink(item)!.run_id!)"
             :conversation-id="current!.conversation_id" :can-analyze="!sending && !activeMessage"
+            :comparison-slot="comparisonSlot(runLink(item)!.run_id!)" :can-pick-comparison="!sending && comparisonPicks.length < 2"
+            @pick-comparison="pickComparison"
             :can-rerun="canRun && !sending && !activeMessage && !!experimentCards[item.message_id]"
             @analyze="send(undefined, undefined, runLink(item)!.run_id!)"
             @rerun="send({ ...experimentCards[item.message_id].selection, title: experimentCards[item.message_id].title }, experimentCards[item.message_id])" />
@@ -556,6 +603,12 @@ async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
           <p v-else-if="item.status === 'failed'" class="chat-quiet">回答未完成，可以继续提问。</p>
           <p v-else-if="item.status === 'stopped'" class="chat-quiet">已停止生成。</p>
         </article>
+        <div v-if="comparisonOpen && comparisonTargets && current" ref="comparisonHeading" tabindex="-1" class="comparison-panel">
+          <RunComparison :conversation-id="current.conversation_id" :targets="comparisonTargets"
+            :size="comparisonPicks[0].size.width === comparisonPicks[1].size.width &&
+              comparisonPicks[0].size.height === comparisonPicks[1].size.height ? comparisonPicks[0].size : undefined"
+            @swap="comparisonPicks = [...comparisonPicks].reverse()" @close="toggleComparison(false)" />
+        </div>
       </div>
       <form class="chat-compose" @submit.prevent="send()">
         <p v-if="notice" role="alert" class="chat-alert">
@@ -563,6 +616,14 @@ async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
           <button v-if="chat !== 'new' && !current" type="button" class="mv-btn"
                   @click="notice = ''; refreshChat(chat, view.signal)">重新加载</button>
         </p>
+        <div v-if="canReadCases && comparisonPicks.length" class="case-compose" aria-label="对比选项">
+          <button v-for="(pick, i) in comparisonPicks" :key="pick.run_id" class="case-label remove-case"
+                  type="button" :title="pick.run_id" :aria-label="`移除 ${i ? 'B' : 'A'} 对比项`" :disabled="sending"
+                  @click="pickComparison(pick)">{{ i ? 'B' : 'A · 基准' }} <span aria-hidden="true">×</span></button>
+          <span v-if="!comparisonTargets" class="chat-quiet">再选一项作为 B</span>
+          <button v-else ref="comparisonToggle" class="mv-btn" type="button" :aria-expanded="comparisonOpen" :disabled="sending"
+                  @click="toggleComparison(!comparisonOpen)">查看对比</button>
+        </div>
         <div v-if="canReadCases" class="case-compose">
           <select v-if="!caseListFailed" ref="casePicker" aria-label="引用案例" value=""
                   :disabled="sending || !!activeMessage || preselecting || picks.length >= 3 || !caseOptions.length"
@@ -631,6 +692,9 @@ async function send(prepare?: CaseReference, copy?: Draft, runId?: string) {
 .chat-welcome { margin: auto; text-align: center; }
 .chat-welcome h2 { margin-top: 9px; font-size: 21px; }
 .chat-message { max-width: 88%; align-self: flex-start; }
+.chat-message.has-comparison { width: 100%; max-width: 100%; }
+.chat-message :deep(.comparison) { margin-top: 10px; }
+.comparison-panel { outline-offset: 4px; }
 .chat-message.user { align-self: flex-end; background: var(--soft); border-radius: 14px 14px 4px 14px; padding: 10px 15px; }
 .chat-message h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
 .chat-message p { white-space: pre-wrap; overflow-wrap: anywhere; }
