@@ -5,6 +5,7 @@ const { join } = require("node:path");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 
 const [base, screenshots, mode] = process.argv.slice(2);
+const ticket = require.main === module ? 46 : 47;
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
 assert(process.env.QA_STUDENT && process.env.P0QA_PYTHON && screenshots);
 const button = (view, name) => view.getByRole("button", { name, exact: true });
@@ -46,13 +47,13 @@ async function items(page, path) {
 }
 
 async function screenshot(locator, name) {
-  await locator.screenshot({ path: join(screenshots, `46-${name}.png`) });
+  await locator.screenshot({ path: join(screenshots, ticket + "-" + name + ".png") });
 }
 
 async function output(page, card, name) {
   const pending = page.waitForEvent("download");
   await button(card, "下载 PNG").click();
-  const path = join(screenshots, `46-${name}.png`);
+  const path = join(screenshots, ticket + "-" + name + ".png");
   await (await pending).saveAs(path);
   return path;
 }
@@ -285,7 +286,10 @@ async function disabledCompatibility(browser) {
   console.log("Standalone online experiment: C1 sample → worker → download; same run after refresh, filter on return");
 }
 
-(async () => {
+module.exports = { base, screenshots, mode, chromium, button, cards, panel, stop, reply, desktopSize, mobileSize,
+  login, ask, items, screenshot, output, pngCounts, confirm, inspectPair };
+
+if (require.main === module) (async () => {
   await mkdir(screenshots, { recursive: true });
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "msedge", headless: true });
   try {

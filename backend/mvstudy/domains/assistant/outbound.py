@@ -14,9 +14,15 @@ SWITCHES = {
     "course": ("COURSE_EXCERPTS",),
     "discovery": ("COURSE_EXCERPTS", "DISCOVERY"),
     "algorithm": ("ALGORITHM_FACTS",),
+    "algorithm_fact": ("ALGORITHM_FACTS",),
     "measurement": ("MEASUREMENTS",),
     "summary": ("SUMMARY",),
 }
+
+
+def experiment_parameters_enabled(config):
+    selected = config.get("ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED")
+    return (config.get("ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED") if selected is None else selected) is True
 
 
 def _scope_id(config, kind, *fields):
@@ -65,7 +71,11 @@ class OutboundAccess:
         if not lineage or lineage["destination"] != self.destination or not self.actor:
             return False
         for kind, case_id, scope_id in lineage["sources"]:
-            if not all(self.config.get(f"ASSISTANT_CHAT_{part}_ENABLED") is True for part in SWITCHES[kind]):
+            enabled = experiment_parameters_enabled(self.config) if kind == "experiment" else all(
+                self.config.get(f"ASSISTANT_CHAT_{part}_ENABLED") is True for part in SWITCHES[kind])
+            if kind == "algorithm":  # Older provenance did not distinguish facts from parameters.
+                enabled = enabled and experiment_parameters_enabled(self.config)
+            if not enabled:
                 return False
             if kind != "summary" and "case.read" not in self.actor["permissions"]:
                 return False

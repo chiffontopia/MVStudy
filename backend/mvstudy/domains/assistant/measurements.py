@@ -75,6 +75,14 @@ def region_input(region):
     return region
 
 
+def named_halves(question):
+    # shortcut: resolve explicitly named halves; use a region selector for compound or exclusion requests.
+    directions = set(re.findall(r"([左右上下])半(?:区|边|部|幅)", question))
+    if re.search(r"除了|除去|排除|以外|之外|不要|不看|不算|而不是|全图|整图", question):
+        return ()
+    return tuple(half for direction, half in zip("左右上下", HALVES) if direction in directions)
+
+
 def _box(size, region):
     width, height = size
     if isinstance(region, str):

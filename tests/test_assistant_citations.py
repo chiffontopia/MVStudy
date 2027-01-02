@@ -68,6 +68,15 @@ def test_two_cited_lectures_are_openable_and_references_belong_only_to_that_mess
         )).all() == [(EDGE["case_id"], 1)]
 
 
+def test_visual_comparison_includes_the_cited_output_description(course_chat, app):
+    client, student, _, model = course_chat
+    app.config["ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED"] = True
+    events = send(client, student, [EDGE, CANNY], "09 与 11 的双阈值分档和弱边追踪有何不同，为什么有灰线？")
+    cited = [data for name, data in events if name == "citation"]
+    assert [item["locator"] for item in cited] == ["读出方向与强度", "沿竖线检查连通性"]
+    assert "只有黑白两色，不保留灰色的弱边档" in json.dumps(model.inputs[-1], ensure_ascii=False)
+
+
 def test_revision_history_resolves_current_case_and_existing_bearer_loses_access(course_chat):
     client, student, teacher, model = course_chat
     events = send(client, student, [EDGE])

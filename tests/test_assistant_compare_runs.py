@@ -63,12 +63,18 @@ def test_chat_resolves_only_unique_run_references_and_keeps_comparison_read_only
     conversation = a["conversation_id"]
     b, _ = run_case(client, student, "cv-11-canny", {"low": 50, "high": 80}, conversation=conversation)
     server.mapping = {"mapping": None, "needs": ["compare_runs"],
-                      "calls": [{"tool": "compare_runs", "target": "pair_1", "region": "right_half"}]}
+                      "calls": [{"tool": "compare_runs", "target": "pair_1"}]}
     events = send(client, student, [], "比较第二次和第一次运行的右半区", conversation_id=conversation)
     pair, = [data["comparison"] for name, data in events if name == "artifact.created"]
     assert [item["run_id"] for item in pair["items"]] == [b["targets"][0]["run_id"], a["targets"][0]["run_id"]]
     assert pair["comparison"]["reason"] == "input_unverified"  # Both authorized outputs, no recovered receipt.
     assert [item["metrics"]["edge_pixels"]["value"] for item in pair["items"]] == [474, 0]
+    assert all(item["region"] == {"x": 192, "y": 0, "width": 192, "height": 240} for item in pair["items"])
+
+    multiple = send(client, student, [], "请比较两次运行的左半区和右半区", conversation_id=conversation,
+                    targets=a["targets"] + b["targets"])
+    assert any(name == "action.required" and data["kind"] == "needs_input" for name, data in multiple)
+    assert not any(name == "artifact.created" for name, _ in multiple)
 
     server.mapping |= {"experiment": {"mode": "suggest", "params": {"high": 100}}}
     events = send(client, student, [], "比较两项，并提个继续实验的方案：高阈值 100 会怎样？",

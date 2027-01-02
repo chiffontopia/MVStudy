@@ -20,7 +20,7 @@ from .chat_model import chat_model
 from .events import failure_kind, limit_wait, publish_pending, stage_event
 from .learning_context import decision_input
 from .experiment_draft import draft_decision
-from .measurements import COURSE_HINTS, HALVES, measure_run, outbound_measurement, region_input, resolve_run
+from .measurements import COURSE_HINTS, HALVES, measure_run, named_halves, outbound_measurement, region_input, resolve_run
 from .run_comparison import compare_runs, outbound_comparison
 from .request_budget import json_text, mapping_message, message_units, usage
 from .turns import AssistantError
@@ -32,6 +32,7 @@ RUN_TOOLS = {"measure_run": "run_1", "compare_runs": "pair_1"}
 RULES = (
     "你是课程助教，只判断要查什么，不写答案。当前用户消息是问题，历史及补查状态只供参考。"
     "返回 JSON 对象，键严格为 mapping、needs、calls。"
+    '例如无需查证时是 {"mapping":null,"needs":[],"calls":[]}。'
     "needs 是回答该问题需要的工具名数组，只选本轮提供的工具；calls 是准备立即调用的数组，"
     "每项只有 tool 和 target（一个案例别名或 recommended）。可以在同一批组合工具。"
     "只有词典不可用或问题无需匹配课程时，普通概念题才可返回 mapping:null、needs:[]、calls:[]。"
@@ -105,11 +106,14 @@ async def _decide(settings, inputs, counts, offered, dictionary, outcomes, deadl
     if limit <= 0:
         raise TimeoutError
     async with asyncio.timeout(limit), chat_model(settings, limit) as model:
-        experiment_rules = (" 如用户要准备一张新方案，可增加 experiment:{mode:'prepare',target:'case_1'}；"
-                            "同一轮映射时只能用 recommended。已有实验参数时，可增加 "
-                            "experiment:{mode:'suggest'|'apply',params:{参数:新值}}；只用所给字段，"
-                            "假设性问题用 suggest，只有明确编辑请求用 apply。没有实验方案就省略 experiment。"
-                            if draft is not None else "")
+        experiment_rules = (
+            " 如当前请求是假设性地调整已有参数，只建议可试的值。experiment 对象使用 mode 和 params 两个键。"
+            "mode 用 suggest，仅明确请求编辑时用 apply；params 是只含修改字段的新值的 JSON 对象。"
+            "只用所提供的参数字段和值域，不改未提及的参数。"
+            if draft else
+            ' 如学生请求准备新方案，可添加 "experiment":{"mode":"prepare","target":"case_1"}；'
+            "同一轮映射时 target 只能用 recommended；不请求准备则省略 experiment。" if draft is not None else ""
+        )
         measurement_rules = (
             ("仅当用户要求对比已有运行时，使用 compare_runs，target 固定 pair_1；以 A 为基准比较 B。"
              if "compare_runs" in offered else
@@ -275,7 +279,7 @@ def _operation(factory, owner_id, tool, selections, question, recommended, evide
                 status = "available" if names else "not_deployed" if catalog_result.get("unavailable") else "no_evidence"
                 record()
                 evidence.algorithms.append({"case": alias, "status": status, "names": names})
-                evidence.sources.add(("algorithm", selection["case_id"], ""))
+                evidence.sources.add(("algorithm_fact", selection["case_id"], ""))
                 return status, None
             if tool == "measure_run":
                 run, selection = resolve_run(session, actor, run_scope.secret, run_scope.conversation_id, run_scope.targets[0])
@@ -309,7 +313,8 @@ def _operation(factory, owner_id, tool, selections, question, recommended, evide
 
 
 async def guided_turn(factory, owner_id, settings, summary, summary_sources, recent, question, cases, deadline, active, evidence,
-                      *, discovery_enabled, excerpts_enabled, algorithms_enabled, authorize, draft=None, run_scope=None):
+                      *, discovery_enabled, excerpts_enabled, algorithms_enabled, parameters_enabled, authorize,
+                      draft=None, run_scope=None):
     """Yield only verified progress or a local clarification; evidence is ready for teaching after exit."""
     dictionary, scope = {}, {}
     try:
@@ -342,7 +347,7 @@ async def guided_turn(factory, owner_id, settings, summary, summary_sources, rec
     count = 0
     recommended = None
     knowledge_ids = []
-    direct = bool(cases and not algorithms_enabled and not run_scope)
+    direct = bool(cases and not algorithms_enabled and draft is None and not run_scope)
     if run_scope and run_scope.comparison and len(run_scope.targets) != 2:
         message = "要对比哪两次？请在同一会话的实验卡片上选择 A（基准）和 B。"
         yield "action.required", {"kind": "needs_input", "message": message}
@@ -366,10 +371,10 @@ async def guided_turn(factory, owner_id, settings, summary, summary_sources, rec
                     if optional_lessons and slot == 0:
                         sources.update(("measurement", case["case_id"], "") for case in optional_lessons)
                     if draft is not None and slot == 0:
-                        sources.update(("algorithm", case["case_id"], "") for case in cases)
+                        sources.update(("experiment", case["case_id"], "") for case in cases)
                     authorize(sources)
                     data = await _decide(settings, inputs, counts, offered,
-                                         dictionary, outcomes, deadline, (draft or {}) if algorithms_enabled and slot == 0 else None,
+                                         dictionary, outcomes, deadline, (draft or {}) if parameters_enabled and slot == 0 else None,
                                          list(aliases) if optional_lessons and slot == 0 else None)
                 except AssistantError:
                     raise
@@ -385,7 +390,7 @@ async def guided_turn(factory, owner_id, settings, summary, summary_sources, rec
                         data, dictionary, scope, aliases, offered, seen, count,
                     )
                     if "experiment" in data:
-                        if not algorithms_enabled or slot or kind == "clarify":
+                        if not parameters_enabled or slot or kind == "clarify":
                             raise ValueError("Experiment proposal unavailable")
                         proposed = draft_decision(data["experiment"], aliases, bool(primary), draft, question)
                 except (TypeError, ValueError):
@@ -398,6 +403,14 @@ async def guided_turn(factory, owner_id, settings, summary, summary_sources, rec
                 yield "action.required", {"kind": "needs_input", "message": message}
                 yield "message.delta", {"text": message}
                 return
+            if region is None and any(tool in RUN_TOOLS for tool, _ in batch):
+                requested = named_halves(question)
+                if len(requested) > 1:
+                    message = "想先核对哪个半区？一次只测量一个区域。"
+                    yield "action.required", {"kind": "needs_input", "message": message}
+                    yield "message.delta", {"text": message}
+                    return
+                region = next(iter(requested), None)
             if any(tool == "measure_run" for tool, _ in batch) and not run_scope.targets:
                 message = "这个会话有多次运行。请在要查看的实验卡片上点「分析结果」。"
                 yield "action.required", {"kind": "needs_input", "message": message}

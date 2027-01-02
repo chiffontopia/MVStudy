@@ -25,7 +25,8 @@ DISCOVERY_RULES = (
     "前三种的 primary 是最能解释现象的一个词典 ID，related 至多三个不同的词典 ID，不得重复 primary；没有就给空数组。"
     "learn 或 use 时，只有学生明确表明一个相关概念尚未理解，才另给 prerequisite（related 中的一个 ID）；"
     "只是提及或已理解则省略。"
-    "clarify 的 primary 是 null，related 至多三个待区分的词典 ID；不确定具体是哪种就先澄清。"
+    "clarify 的 primary 是 null。只有问题已指向少量可区分的候选时，related 才列一至三个词典 ID；"
+    '若当前问题和历史都没说明对象、算法或目的，用 {"kind":"clarify","primary":null,"related":[]}，不要穷举候选。'
     "none 令 primary 为 null、related 为空数组。只按问题与合法上下文匹配，不因共有参数名就选课。"
     "区分像素灰度、梯度、面积下限和各自阈值；面积要区分连通区域的前景像素数与轮廓围成面积。"
     "相同强度的边因与强边是否相连而去留不同，对应滞后阈值；灰色等级本身是双阈值分档。"

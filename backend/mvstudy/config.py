@@ -26,6 +26,7 @@ def load_config() -> dict:
     """读取 .env 后返回 Flask 可直接 update 的配置字典。"""
     load_dotenv(ROOT / ".env")
     max_file_bytes = int(os.getenv("MAX_CONTENT_LENGTH", str(512 * 1024)))
+    parameters = os.getenv("ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED", "").strip().lower()
     return {
         "DATABASE_URL": os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL),
         "JWT_SECRET": os.getenv("JWT_SECRET", "local-dev-only"),
@@ -50,6 +51,8 @@ def load_config() -> dict:
         ).strip().lower() in {"1", "true"},
         "ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED": os.getenv(
             "ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED", "").strip().lower() in {"1", "true"},
+        "ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED": (
+            None if not parameters else parameters in {"1", "true"}),
         "ASSISTANT_CHAT_MEASUREMENTS_ENABLED": os.getenv(
             "ASSISTANT_CHAT_MEASUREMENTS_ENABLED", "").strip().lower() in {"1", "true"},
         "ASSISTANT_CHAT_API_ENDPOINT": os.getenv("ASSISTANT_CHAT_API_ENDPOINT", "").strip(),

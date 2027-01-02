@@ -72,6 +72,8 @@ class TerminalChatCompletions(AsyncCompletions):
                     item["content"] for item in messages[:leading]
                 )}, *messages[leading:]]
             kwargs["extra_body"] = {**(kwargs.get("extra_body") or {}), "thinking": {"type": "disabled"}}
+            if not stream:  # G3 decision and summary are both JSON objects.
+                kwargs["response_format"] = {"type": "json_object"}
         response = await super().create(stream=stream, **kwargs)
         if not stream:
             if not response.choices or response.choices[0].finish_reason != "stop":
@@ -125,12 +127,14 @@ async def generate_answer(settings, inputs, counts, timeout):
                          "comparison.scope 为 output_only 时只分别描述产物，不声称对齐、排名或因果。"
                          "直方图若提供 nonzero_bins，是 [灰度,频数] 列表；宽档 counts 按灰度从 0 依次排列，不代表各个灰度的精确频数。"
                          "仅 single_parameter 可把实测区别限定为该次唯一参数改动；多变量只解释综合区别。"
-                         "Canny 区分 K31 强弱分档与 K33 从强边追踪弱边；不把所有新增白像素当作新的真实细节。"
+                         "Canny 区分强弱分档与从强边追踪弱边；不把所有新增白像素当作新的真实细节。"
+                         "比较两种方法时，分别依据讲义核对分类方式、保留条件和最终输出像素或颜色。"
                          "区分区域像素密度和占全图白边缘的比例；空分母无定义。"
                          "灰度范围变宽不表示增加细节，消失的前景不都等于噪声；没有原图依据不推定输入与参数。"
                          "experiment_parameters 是本轮收到的参数；experiment_suggestion 是待界面校验的建议，不能说已经应用或执行实验。"
                          "仅当状态 available 才说该案例有已部署算法；优先指向对应案例的实验入口，不编造链接。"
-                         "evidence_limits 指出查证缺口，明确区分服务故障、材料缺失和无依据，只给可证部分。"
+                         "evidence_limits 指出查证缺口，明确区分服务故障、材料缺失和无依据，只给可证部分；"
+                         "用自然语言说明，不复述内部状态码。如果对象、算法或目标不清楚，先问一个澄清问题。"
                          "来源由界面提供，不从问题或摘录生成来源链接。"
                          "不索要、不引用、不推断未对学生公开的教师答案；需要依据时只建议学生可访问的材料。"
                          "拒绝处理学生隐私、课程评审以及执行任意脚本的请求。",

@@ -15,7 +15,7 @@ from .experiment_draft import case_of, draft_scope
 from .guided_tools import GuidedEvidence, guided_turn
 from .learning_context import conversation_input, refresh_summary
 from .measurements import run_evidence_scope
-from .outbound import authorize_outbound, course_source, destination, lineage
+from .outbound import authorize_outbound, course_source, destination, experiment_parameters_enabled, lineage
 from .request_budget import LIMITS, mapping_message
 from .turns import AssistantError
 
@@ -28,13 +28,14 @@ def start_chat(factory, config, testing, actor, conversation_id, turn_id, questi
     excerpts_enabled = config.get("ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED") is True
     discovery_enabled = config.get("ASSISTANT_CHAT_DISCOVERY_ENABLED") is True
     algorithms_enabled = config.get("ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED") is True
+    parameters_enabled = experiment_parameters_enabled(config)
     measurements_enabled = (config.get("ASSISTANT_CHAT_MEASUREMENTS_ENABLED") is True
                             and "case.read" in actor["permissions"])
     deadline = monotonic() + TURN_TIMEOUT
     scope = None
     teaching_cases = cases
     direct_draft = draft is not None and "revision" not in draft
-    if draft is not None and (direct_draft or algorithms_enabled):
+    if draft is not None and (direct_draft or parameters_enabled):
         if direct_draft and cases and cases != [case_of(draft)]:
             raise AssistantError("invalid_params", "请选择一个实验案例。")
         teaching_cases = cases or [case_of(draft)]
@@ -66,13 +67,14 @@ def start_chat(factory, config, testing, actor, conversation_id, turn_id, questi
             if turn_status(factory, message_id) != "streaming":
                 return
             inputs, sources, counts = conversation_input(summary, summary_sources, context.recent, question)
-            if (run_scope or (teaching_cases and (excerpts_enabled or algorithms_enabled))
+            if (run_scope or (teaching_cases and (excerpts_enabled or algorithms_enabled or parameters_enabled))
                     or (not teaching_cases and discovery_enabled and excerpts_enabled)):
                 async with aclosing(guided_turn(
                     factory, owner_id, settings, summary, summary_sources, context.recent, question, teaching_cases, deadline,
                     lambda: turn_status(factory, message_id) == "streaming", evidence,
                     discovery_enabled=discovery_enabled, excerpts_enabled=excerpts_enabled,
-                    algorithms_enabled=algorithms_enabled, authorize=authorize, draft=scope, run_scope=run_scope,
+                    algorithms_enabled=algorithms_enabled, parameters_enabled=parameters_enabled,
+                    authorize=authorize, draft=scope, run_scope=run_scope,
                 )) as progress:
                     async for name, payload in progress:
                         yield name, payload
@@ -83,7 +85,7 @@ def start_chat(factory, config, testing, actor, conversation_id, turn_id, questi
             facts = evidence.for_teaching()
             if scope and "params" in scope:
                 facts["experiment_parameters"] = scope["params"]
-                evidence.sources.add(("algorithm", draft["case_id"], ""))
+                evidence.sources.add(("experiment", draft["case_id"], ""))
                 proposed = evidence.experiment or {}
                 if "params" in proposed:
                     facts["experiment_suggestion"] = proposed["params"]

@@ -94,11 +94,13 @@ def check_wire(request, expected_endpoint):
     if request.method != "POST" or str(request.url) != expected:
         raise OutboundRejected("Unapproved model endpoint")
     body = json.loads(request.content)
-    if (body.keys() - {"messages", "model", "max_tokens", "stream", "stream_options", "thinking", "tool_choice"}
+    if (body.keys() - {"messages", "model", "max_tokens", "stream", "stream_options", "thinking", "tool_choice",
+                       "response_format"}
             or body.get("model") != MODEL or body.get("thinking") != {"type": "disabled"}
             or type(body.get("max_tokens")) is not int or not 0 < body["max_tokens"] <= MAX_OUTPUT
             or type(body.get("stream", False)) is not bool or not body.get("messages")
             or body.get("tool_choice", "none") != "none"
+            or ("response_format" in body and (body.get("stream") or body["response_format"] != {"type": "json_object"}))
             or ("stream_options" in body and body["stream_options"] != {"include_usage": True})):
         raise OutboundRejected("Unapproved model request options or provider-native tools")
     for message in body["messages"]:
@@ -121,7 +123,7 @@ def _usage(value):
 
 
 @contextmanager
-def guarded_chat(endpoint, budget, scope, approve, *, transport=None):
+def guarded_chat(endpoint, budget, scope, approve, *, transport=None, observe_decision=None):
     """Patch only the isolated process's G3 client. No trace, proxy, redirect, or retry."""
     if (transport is None) != (budget is not None):
         raise OutboundRejected("Live requires a budget; dry mode requires a local transport")
@@ -164,6 +166,8 @@ def guarded_chat(endpoint, budget, scope, approve, *, transport=None):
                 raise
             if not stream:
                 finish(_usage(response.usage), start)
+                if observe_decision is not None:
+                    observe_decision(response.choices[0].message.content)
                 return response
 
             async def chunks():

@@ -19,10 +19,13 @@ def request(*, url=ENDPOINT + "/chat/completions", **change):
 
 def test_approved_only_text_and_no_provider_tools():
     assert check_wire(request(), ENDPOINT) == payload()
+    assert check_wire(request(response_format={"type": "json_object"}), ENDPOINT)["response_format"]["type"] == "json_object"
     for invalid in (
         request(url="https://model.invalid/chat/completions"),
         request(url=ENDPOINT + "/chat/completions?debug=1"),
         request(tools=[{"type": "web_search"}]),
+        request(stream=True, response_format={"type": "json_object"}),
+        request(response_format={"type": "json_schema", "json_schema": {"name": "private"}}),
         request(messages=[{"role": "user", "content": [{"type": "image_url"}]}]),
         request(messages=[{"role": "user", "content": "账号:123456"}]),
         request(messages=[{"role": "user", "content": "file_id:private-object"}]),

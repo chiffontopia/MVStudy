@@ -10,6 +10,7 @@ from .request_budget import LIMITS, json_text, message_units
 from .turns import AssistantError
 
 EXCERPT_BUDGET = LIMITS["course"] - 16  # Reserve the JSON field and evidence envelope.
+COLOR_TERMS = re.compile(r"([黑白灰红橙黄绿青蓝紫])(?:色|线|边|点|块|底|像素)")
 
 
 def selected_cases(raw, identifier):
@@ -66,6 +67,7 @@ def _passages(material):
 def collect_case_evidence(session, actor, cases, question, *, recommended=None,
                           remaining=EXCERPT_BUDGET, offset=0, aliases=None):
     terms = _words(question)
+    colors = set(COLOR_TERMS.findall(question))
     if "阈值" in question:
         terms.update(("low", "high"))
     excerpts, citations, notices = [], [], []
@@ -109,8 +111,12 @@ def collect_case_evidence(session, actor, cases, question, *, recommended=None,
             for index, locator, content in _passages(material):
                 score = (2 if locator == recommendation[2][1] else 0) if recommendation else (
                     len(terms & _words(f"{locator} {content}")))
-                if score < 2 or not content.strip():
+                color_match = recommendation is None and bool(colors.intersection(COLOR_TERMS.findall(content)))
+                if score + color_match < 2 or not content.strip():
                     continue
+                if color_match:
+                    # A relevant section that describes the requested color outranks generic context.
+                    score += len(terms)
                 try:
                     check_teaching_text(content)
                 except AssistantError:

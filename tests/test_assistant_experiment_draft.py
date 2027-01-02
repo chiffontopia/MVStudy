@@ -5,6 +5,8 @@ from io import BytesIO
 
 from PIL import Image
 
+from mvstudy.domains.assistant.learning_context import SUMMARY_KEYS
+from mvstudy.domains.assistant.models import Conversation, Message
 from mvstudy.domains.experiments.worker import run_forever
 
 from test_assistant_chat import app
@@ -84,6 +86,65 @@ def test_hypothetical_or_mismatched_value_cannot_apply_a_model_proposal(discover
     events = send(client, student, [], "把高阈值改为 90", draft=draft)
     assert not actions(events) and events[-1][1]["evidence_limits"] == ["decision_rejected"]
     assert client.get("/api/runs", headers=student).json["items"] == []
+
+
+def test_parameter_permission_does_not_enable_deployment_facts(discovery, app):
+    client, student, _, server = discovery
+    app.config["ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED"] = True
+    assert run_forever(once=True) == 0
+    draft = {**CANNY, "revision": 6, "algorithm_id": "canny", "algorithm_version": "1",
+             "params": {"low": 50, "high": 150}}
+    server.mapping = plan(mapping=None, needs=()) | {"experiment": {"mode": "suggest", "params": {"high": 80}}}
+    question = "降低高阈值呢"
+    events = send(client, student, [], question, draft=draft)
+    action, = actions(events)
+    assert action["params"] == {"high": 80} and action["apply"] is False
+    decision, answer = server.calls
+    metadata = next(json.loads(item["content"]) for item in decision["messages"]
+                    if item["content"].startswith('{"available_tools"'))
+    assert metadata["available_tools"] == ["read_course"]
+    assert metadata["experiment_draft"]["params"] == draft["params"]
+    assert "experiment_parameters" in inputs(answer) and "algorithm_facts" not in inputs(answer)
+    assert client.get("/api/runs", headers=student).json["items"] == []
+
+    enable(app)
+    deployment = "这个案例的算法部署了吗？"
+    server.mapping = plan({"tool": "list_algorithms", "target": "case_1"},
+                          mapping=None, needs=("list_algorithms",))
+    deployment_events = send(client, student, [CANNY], deployment)
+    deployment_id = deployment_events[0][1]["conversation_id"]
+    assert "algorithm_facts" in inputs(server.calls[-1])
+    # Prepare persisted summaries with the same provenance as their source turn.
+    parameter_summary, deployment_summary = ("参数来源摘要", "部署来源摘要")
+    with app.extensions["session_factory"].begin() as session:
+        for source, topic in ((events, parameter_summary), (deployment_events, deployment_summary)):
+            row = session.get(Conversation, source[0][1]["conversation_id"])
+            message = session.get(Message, source[0][1]["message_id"])
+            row.summary = dict.fromkeys(SUMMARY_KEYS, []) | {"topics": [topic]}
+            row.summary_through = message.seq
+            row.summary_sources = message.outbound_sources
+    app.config["ASSISTANT_CHAT_SUMMARY_ENABLED"] = True
+
+    server.mapping = plan(mapping=None, needs=())
+    app.config["ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED"] = False
+    eligible = len(server.calls)
+    send(client, student, [], "只说机制。", conversation_id=action["conversation_id"])
+    assert server.calls[eligible:] and all(
+        question not in inputs(call) and parameter_summary not in inputs(call) for call in server.calls[eligible:])
+    eligible = len(server.calls)
+    send(client, student, [], "只说范围。", conversation_id=deployment_id)
+    assert server.calls[eligible:] and all(
+        deployment in inputs(call) and deployment_summary in inputs(call) for call in server.calls[eligible:])
+
+    app.config.update(ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED=True, ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED=False)
+    eligible = len(server.calls)
+    send(client, student, [], "只说机制。", conversation_id=action["conversation_id"])
+    assert server.calls[eligible:] and all(
+        question in inputs(call) and parameter_summary in inputs(call) for call in server.calls[eligible:])
+    eligible = len(server.calls)
+    send(client, student, [], "只说范围。", conversation_id=deployment_id)
+    assert server.calls[eligible:] and all(
+        deployment not in inputs(call) and deployment_summary not in inputs(call) for call in server.calls[eligible:])
 
 
 INPUTS = "/api/assistant/experiment-inputs"
