@@ -88,6 +88,33 @@ def test_hypothetical_or_mismatched_value_cannot_apply_a_model_proposal(discover
     assert client.get("/api/runs", headers=student).json["items"] == []
 
 
+def test_parameters_only_without_draft_uses_general_teaching(discovery, app):
+    client, student, _, server = discovery
+    app.config.update(ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED=True,
+                      ASSISTANT_CHAT_COURSE_EXCERPTS_ENABLED=False,
+                      ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED=False)
+    question = "Canny 为什么需要两个阈值？"
+    events = send(client, student, [CANNY], question)
+    assert events[-1][0] == "turn.completed"
+    assert any(name == "message.delta" for name, _ in events)
+    assert not any(name.startswith(("tool.", "citation")) for name, _ in events)
+    answer, = server.calls
+    assert question in inputs(answer) and "course_excerpts" not in inputs(answer)
+
+    assert run_forever(once=True) == 0
+    server.mapping = plan(mapping=None, needs=()) | {"experiment": {"mode": "suggest", "params": {"high": 80}}}
+    draft = {**CANNY, "revision": 6, "algorithm_id": "canny", "algorithm_version": "1",
+             "params": {"low": 50, "high": 150}}
+    action, = actions(send(client, student, [CANNY], "降低高阈值呢", draft=draft))
+    decision, answer = server.calls[1:]
+    assert action["params"] == {"high": 80} and action["apply"] is False
+    decision_data = next(json.loads(item["content"]) for item in decision["messages"]
+                         if item["content"].startswith('{"available_tools"'))
+    assert decision_data["available_tools"] == []
+    assert all(key not in inputs(answer) for key in ("course_excerpts", "algorithm_facts"))
+    assert "experiment_parameters" in inputs(answer)
+
+
 def test_parameter_permission_does_not_enable_deployment_facts(discovery, app):
     client, student, _, server = discovery
     app.config["ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED"] = True

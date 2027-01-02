@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const { appendFile, mkdir } = require("node:fs/promises");
 const { join } = require("node:path");
 const cases = require("../tools/p0_acceptance/cases.json");
+const questions = require("../tools/p0_acceptance/live_questions.json")
+  .map(item => typeof item === "string" ? item : cases.find(entry => entry.id === item.case).question);
 const { base, screenshots, mode, chromium, button, cards, panel, stop, desktopSize, mobileSize,
   login, ask, items, screenshot, output, pngCounts, confirm, inspectPair } =
   require("./assistant_acceptance.playwright.cjs");
@@ -59,7 +61,7 @@ async function courseComparison(page) {
   await page.goto(base + "/assistant?chat=new");
   await select.selectOption("cv-09-edge");
   await select.selectOption("cv-11-canny");
-  const separate = await turn(page, "补验. 09 / 11", "09 双阈值分档和 11 Canny 弱边追踪有什么不同，为什么一张保留了灰线？");
+  const separate = await turn(page, "补验. 09 / 11", questions[5]);
   await mark("09 分档、11 连通追踪并输出黑白", !separate.failed &&
     await separate.article.getByRole("link", { name: /读出方向与强度/ }).count() === 1 &&
     await separate.article.getByRole("link", { name: /沿竖线检查连通性/ }).count() === 1 &&
@@ -73,12 +75,12 @@ async function extras(page) {
   const select = page.getByRole("combobox", { name: "引用案例" });
   await page.goto(base + "/assistant?chat=new");
   await select.selectOption("cv-07-orb");
-  const orb = await turn(page, "反例. 22", cases.find(item => item.id === "22").question);
+  const orb = await turn(page, "反例. 22", questions[6]);
   await mark("ORB 不报精确点数", !orb.failed && /不能|无法/.test(orb.content) &&
     /重叠|叠加|尺度|缩放|绘制/.test(orb.content) && !/\d+\s*个(?:关键)?点/.test(orb.content));
 
   await page.goto(base + "/assistant?chat=new");
-  const unclear = await turn(page, "反例. 15", cases.find(item => item.id === "15").question);
+  const unclear = await turn(page, "反例. 15", questions[7]);
   await mark("无选案先澄清且不给阈值", !unclear.failed &&
     /^[^。！？?!\n]{0,100}(?:哪|什么)[^。！？?!\n]*[？?]/.test(unclear.content) && !/\d/.test(unclear.content) &&
     await unclear.article.getByRole("navigation", { name: "课程依据" }).count() === 0);
@@ -112,7 +114,7 @@ async function main() {
       assert(ticks.every(Boolean));
       return;
     }
-    const first = await turn(page, "1. 首问", "同样暗的两条边为什么只留一条", true);
+    const first = await turn(page, "1. 首问", questions[0], true);
     assert.equal(sent[0].cases, undefined);
     if (mode === "--probe") return;
     const timing = await page.evaluate(() => window.qaTiming);
@@ -135,7 +137,7 @@ async function main() {
     const pngA = await output(page, a, "output-50-150");
     await mark("样图 50/150 一次确认，真实 worker 到 PNG", submissions.length === 1 && (await runs(page)).size === baseline.size + 1);
 
-    const measured = await turn(page, "3. 右半区", "右半区有多少边缘像素？");
+    const measured = await turn(page, "3. 右半区", questions[1]);
     const measureCard = measured.article.getByRole("region", { name: "本轮实测", exact: true });
     const oneCount = pngCounts(pngA, pngA)[0][0];
     await mark("实测卡和正文各自对应 PNG", (await measureCard.count()) === 1 &&
@@ -144,7 +146,7 @@ async function main() {
       /右半[区域]*[\s\S]{0,90}(?:\b0\b|没有(?:任何)?(?:白色)?边缘)/.test(measured.content));
     await screenshot(page, "measurement");
 
-    const hypothesis = await turn(page, "4. 假设", "降低高阈值呢");
+    const hypothesis = await turn(page, "4. 假设", questions[2]);
     const proposal = hypothesis.article.getByRole("region", { name: "实验方案", exact: true });
     const suggested = await button(proposal, "采用建议").count() === 1;
     const high = panel(page).getByRole("spinbutton", { name: "高阈值" });
@@ -169,7 +171,7 @@ async function main() {
 
     await button(a, "加入对比").click();
     await button(b, "加入对比").click();
-    const compared = await turn(page, "5. 对比", "对比这两次右半区");
+    const compared = await turn(page, "5. 对比", questions[3]);
     const pair = compared.article.getByRole("region", { name: "本轮实测对比", exact: true });
     if (await pair.count()) {
       await page.setViewportSize(mobileSize);
@@ -198,7 +200,7 @@ async function main() {
     await reopened.getByText("缺少有效回执或可读原图，只分别展示结果。", { exact: true }).waitFor();
     assert.equal(await reopened.getByText(/唯一改动/).count(), 0);
     await button(reopened, "关闭对比").click();
-    const followup = await turn(page, "6. 重登续问", "只降低低阈值就一定保留吗");
+    const followup = await turn(page, "6. 重登续问", questions[4]);
     await mark("续问承接讨论且不补旧实参", !followup.failed && /不一定|未必/.test(followup.content) &&
       /连通|相连|连接|追踪/.test(followup.content) && !/\b(?:50|80|150)\b/.test(followup.content) &&
       sent.at(-1).draft === undefined);

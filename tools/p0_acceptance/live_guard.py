@@ -4,16 +4,24 @@ import json
 import os
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from threading import Lock
 from time import monotonic
 from unittest.mock import patch
 
 from mvstudy.domains.assistant import chat_model
+
+try:
+    import httpx2 as httpx
+except ImportError:
+    import httpx
 
 
 ENDPOINT = "https://api.deepseek.com"
 MODEL = "deepseek-flash"
 LIMIT = 200_000_000  # 2 CNY in units of 10^-8 CNY
 MAX_OUTPUT = 1200
+if not issubclass(chat_model.DefaultAsyncHttpxClient, httpx.AsyncClient):
+    import httpx
 
 
 class OutboundRejected(RuntimeError):
@@ -39,17 +47,57 @@ def token_cost(usage, *, peak):
 
 
 class Budget:
-    def __init__(self, path, max_requests, label):
+    def __init__(self, path, max_requests, label, *, archive=None):
         self.path = path
         self.max_requests = max_requests
         self.label = label
+        self.archive = archive
+
+    def __enter__(self):
+        prefix = self.archive.read_text(encoding="utf-8") if self.archive else None
+        if self.archive and self.path.exists() and self.path.samefile(self.archive):
+            raise OutboundRejected("Use the original private ledger, not the archived copy")
+        try:
+            self.stream = self.path.open("r+" if self.archive else "a+", encoding="utf-8")
+        except FileNotFoundError:
+            raise OutboundRejected("Resume the existing authorized ledger") from None
+        try:
+            self._read_locked(prefix)
+        except BaseException:
+            self.stream.close()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.stream.close()  # Closing the open file releases its process lock.
+
+    def _read_locked(self, prefix):
+        self.stream.seek(0)
+        try:
+            if os.name == "nt":
+                from msvcrt import locking, LK_NBLCK
+                locking(self.stream.fileno(), LK_NBLCK, 1)
+            else:
+                from fcntl import flock, LOCK_EX, LOCK_NB
+                flock(self.stream.fileno(), LOCK_EX | LOCK_NB)
+        except OSError:
+            raise OutboundRejected("Ledger already in use") from None
+        records = self.stream.read()
+        if prefix is not None and (not records.startswith(prefix) or not records.endswith("\n")):
+            raise OutboundRejected("Ledger does not contain the archived authorization history")
         self.started = {}
         self.finished = {}
-        for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else ():
+        for line in records.splitlines():
             entry = json.loads(line)
-            if entry["authorization"] != label:
+            if entry["authorization"] != self.label:
                 raise OutboundRejected("Ledger belongs to another authorization")
-            (self.finished if entry["phase"] == "finish" else self.started)[entry["request"]] = entry
+            number = entry["request"]
+            if entry["phase"] == "start" and number == self.used + 1:
+                self.started[number] = entry
+            elif entry["phase"] == "finish" and number in self.started and number not in self.finished:
+                self.finished[number] = entry
+            else:
+                raise OutboundRejected("Invalid ledger sequence")
 
     @property
     def used(self):
@@ -62,10 +110,10 @@ class Budget:
 
     def append(self, entry):
         # Save the debit before handing the request to the network, including failures.
-        with self.path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps({**entry, "authorization": self.label}, ensure_ascii=False) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+        self.stream.seek(0, os.SEEK_END)
+        self.stream.write(json.dumps({**entry, "authorization": self.label}, ensure_ascii=False) + "\n")
+        self.stream.flush()
+        os.fsync(self.stream.fileno())
 
     def start(self, scope, body, size):
         reserve = (size + 64 * len(body["messages"])) * 200 + body["max_tokens"] * 800
@@ -80,6 +128,8 @@ class Budget:
         return entry["request"]
 
     def finish(self, request, usage, seconds, status):
+        if request not in self.started or request in self.finished:
+            raise OutboundRejected("No open debit belongs to this request")
         peak = token_cost(usage, peak=True) if usage else self.started[request]["reserve_units"]
         entry = {"phase": "finish", "request": request, "status": status, "elapsed_ms": round(seconds * 1000),
                  "usage": usage, "peak_units": peak, "off_peak_units": token_cost(usage, peak=False) if usage else None}
@@ -123,21 +173,23 @@ def _usage(value):
 
 
 @contextmanager
-def guarded_chat(endpoint, budget, scope, approve, *, transport=None, observe_decision=None):
+def guarded_chat(endpoint, budget, scope, approve, *, transport=None, observe_decision=None, observe_answer=None):
     """Patch only the isolated process's G3 client. No trace, proxy, redirect, or retry."""
-    if (transport is None) != (budget is not None):
+    if transport is None and budget is None:
         raise OutboundRejected("Live requires a budget; dry mode requires a local transport")
     client, completions = chat_model.DefaultAsyncHttpxClient, chat_model.TerminalChatCompletions
+    gate = Lock()
     active_request = None
     status = None
+    checked = False
 
     async def request_hook(request):
-        nonlocal active_request, status
-        if active_request is not None:
-            raise OutboundRejected("Concurrent or repeated request in serial acceptance run")
+        nonlocal active_request, checked
+        if checked:
+            raise OutboundRejected("Repeated request in serial acceptance run")
+        checked = True
         body = check_wire(request, endpoint)
         approve(body)
-        status = None
         if budget is not None:
             active_request = budget.start(scope(), body, len(request.content))
 
@@ -146,10 +198,13 @@ def guarded_chat(endpoint, budget, scope, approve, *, transport=None, observe_de
         status = response.status_code
 
     def finish(usage, start):
-        nonlocal active_request
-        if active_request is not None:
-            request, active_request = active_request, None
-            budget.finish(request, usage, monotonic() - start, status)
+        nonlocal active_request, status, checked
+        try:
+            if active_request is not None:
+                budget.finish(active_request, usage, monotonic() - start, status)
+        finally:
+            active_request, status, checked = None, None, False
+            gate.release()
 
     def guarded_client(**kwargs):
         if transport is not None:
@@ -158,6 +213,8 @@ def guarded_chat(endpoint, budget, scope, approve, *, transport=None, observe_de
 
     class MeteredCompletions(completions):
         async def create(self, *, stream=False, **kwargs):
+            if not gate.acquire(blocking=False):
+                raise OutboundRejected("Concurrent request in serial acceptance run")
             start = monotonic()
             try:
                 response = await super().create(stream=stream, **kwargs)
@@ -165,20 +222,29 @@ def guarded_chat(endpoint, budget, scope, approve, *, transport=None, observe_de
                 finish(None, start)
                 raise
             if not stream:
-                finish(_usage(response.usage), start)
-                if observe_decision is not None:
-                    observe_decision(response.choices[0].message.content)
+                try:
+                    if observe_decision is not None:
+                        observe_decision(response.choices[0].message.content)
+                finally:
+                    finish(_usage(response.usage), start)
                 return response
 
             async def chunks():
                 usage = None
+                parts = []
                 try:
                     async for chunk in response:
                         usage = _usage(chunk.usage) or usage
+                        if observe_answer is not None:
+                            parts.extend(c.delta.content for c in chunk.choices if c.index == 0 and c.delta.content)
                         yield chunk
+                    if observe_answer is not None:
+                        observe_answer("".join(parts))
                 finally:
-                    await response.aclose()
-                    finish(usage, start)
+                    try:
+                        await response.aclose()
+                    finally:
+                        finish(usage, start)
             return chunks()
 
     with patch.object(chat_model, "DefaultAsyncHttpxClient", guarded_client), patch.object(

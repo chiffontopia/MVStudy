@@ -347,7 +347,7 @@ async def guided_turn(factory, owner_id, settings, summary, summary_sources, rec
     count = 0
     recommended = None
     knowledge_ids = []
-    direct = bool(cases and not algorithms_enabled and draft is None and not run_scope)
+    direct = bool(cases and excerpts_enabled and not algorithms_enabled and draft is None and not run_scope)
     if run_scope and run_scope.comparison and len(run_scope.targets) != 2:
         message = "要对比哪两次？请在同一会话的实验卡片上选择 A（基准）和 B。"
         yield "action.required", {"kind": "needs_input", "message": message}
@@ -403,14 +403,15 @@ async def guided_turn(factory, owner_id, settings, summary, summary_sources, rec
                 yield "action.required", {"kind": "needs_input", "message": message}
                 yield "message.delta", {"text": message}
                 return
-            if region is None and any(tool in RUN_TOOLS for tool, _ in batch):
+            if any(tool in RUN_TOOLS for tool, _ in batch):
                 requested = named_halves(question)
                 if len(requested) > 1:
                     message = "想先核对哪个半区？一次只测量一个区域。"
                     yield "action.required", {"kind": "needs_input", "message": message}
                     yield "message.delta", {"text": message}
                     return
-                region = next(iter(requested), None)
+                if region is None:
+                    region = next(iter(requested), None)
             if any(tool == "measure_run" for tool, _ in batch) and not run_scope.targets:
                 message = "这个会话有多次运行。请在要查看的实验卡片上点「分析结果」。"
                 yield "action.required", {"kind": "needs_input", "message": message}

@@ -67,7 +67,7 @@ def start_chat(factory, config, testing, actor, conversation_id, turn_id, questi
             if turn_status(factory, message_id) != "streaming":
                 return
             inputs, sources, counts = conversation_input(summary, summary_sources, context.recent, question)
-            if (run_scope or (teaching_cases and (excerpts_enabled or algorithms_enabled or parameters_enabled))
+            if (run_scope or (teaching_cases and (excerpts_enabled or algorithms_enabled or scope is not None))
                     or (not teaching_cases and discovery_enabled and excerpts_enabled)):
                 async with aclosing(guided_turn(
                     factory, owner_id, settings, summary, summary_sources, context.recent, question, teaching_cases, deadline,

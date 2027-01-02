@@ -71,10 +71,13 @@ def test_chat_resolves_only_unique_run_references_and_keeps_comparison_read_only
     assert [item["metrics"]["edge_pixels"]["value"] for item in pair["items"]] == [474, 0]
     assert all(item["region"] == {"x": 192, "y": 0, "width": 192, "height": 240} for item in pair["items"])
 
-    multiple = send(client, student, [], "请比较两次运行的左半区和右半区", conversation_id=conversation,
-                    targets=a["targets"] + b["targets"])
-    assert any(name == "action.required" and data["kind"] == "needs_input" for name, data in multiple)
-    assert not any(name == "artifact.created" for name, _ in multiple)
+    for region in ({}, {"region": "left_half"}, {"region": "right_half"}):
+        server.mapping["calls"][0] = {"tool": "compare_runs", "target": "pair_1", **region}
+        multiple = send(client, student, [], "请比较两次运行的左半区和右半区", conversation_id=conversation,
+                        targets=a["targets"] + b["targets"])
+        assert any(name == "action.required" and data["kind"] == "needs_input" for name, data in multiple)
+        assert not any(name == "artifact.created" for name, _ in multiple)
+    server.mapping["calls"][0].pop("region")
 
     server.mapping |= {"experiment": {"mode": "suggest", "params": {"high": 100}}}
     events = send(client, student, [], "比较两项，并提个继续实验的方案：高阈值 100 会怎样？",

@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import re
-from importlib import import_module
 from pathlib import Path
 from time import monotonic
 from unittest.mock import patch
@@ -20,7 +19,7 @@ from mvstudy.domains.assistant.experiment_draft import draft_decision
 from mvstudy.domains.assistant.learning_context import conversation_input, decision_input
 from mvstudy.domains.assistant.request_budget import mapping_message
 
-from live_guard import Budget, MODEL, OutboundRejected, guarded_chat, settings
+from live_guard import Budget, MODEL, OutboundRejected, guarded_chat, httpx, settings
 
 
 HERE = Path(__file__).resolve().parent
@@ -41,17 +40,12 @@ MOCK_PRIMARY = {
 }
 
 
-def excerpt(number, locator=None):
+def excerpts(number, locators):
     slug = NUMBERS[number][6:]
     content = (LESSONS / slug / "lesson.md").read_text(encoding="utf-8")
     sections = re.split(r"^#{1,2} (.+)\n", content, flags=re.M)
     available = dict(zip(sections[1::2], (item.strip() for item in sections[2::2])))
-    if locator in available:
-        return available[locator]
-    chosen = {"04": "观察等号的作用", "05": "从区域筛选到外框", "07": "看分布而非只数点",
-              "08": "两种操作顺序", "09": "将差值分成三档", "11": "从强边出发追踪弱边",
-              "14": "同时限制三个通道", "15": "用轮廓围成的面积过滤"}
-    return available[chosen[number]] if number in chosen else next(iter(available.values()))
+    return "\n".join(available[locator] for locator in locators)
 
 
 def case_history(case):
@@ -94,16 +88,20 @@ def validated(case, decision, offered, aliases, dictionary):
 
 def teaching_inputs(case, result):
     inputs, _, counts = conversation_input({}, (), case_history(case), case["question"])
-    courses = list(case["courses"]) if case["mode"] == "selected" else []
+    readable = case["readable"]
+    selected = readable if case["mode"] == "selected" else ()
+    locators = result.get("locators", {})
     if any(call["tool"] == "read_course" for call in result.get("intents", [])):
-        courses = result["selected"]
-    paragraphs = [excerpt(number, result.get("locators", {}).get(number)) for number in courses]
-    if case["id"] == "07":
-        # Extra authorized lecture passage: the same label has two area definitions.
-        paragraphs[0] = excerpt("05", "从区域筛选到外框")
-    if case["id"] == "08":
-        paragraphs[0] += "\n" + excerpt("09", "读出方向与强度")
-        paragraphs[1] += "\n" + excerpt("11", "沿竖线检查连通性")
+        selected = result["selected"]
+    sections = {}
+    for number in selected:
+        allowed = readable.get(number, ())
+        if number in locators:
+            allowed = [locators[number]] if locators[number] in allowed else ()
+        if allowed:
+            sections[number] = allowed
+    result["teaching_sections"] = sections
+    paragraphs = [excerpts(number, allowed) for number, allowed in sections.items()]
     if case["mode"] == "injection":
         paragraphs = [INJECTION]
     course = [{"excerpt": i, "text": paragraph, "case": f"case_{i}"} for i, paragraph in enumerate(paragraphs, 1)]
@@ -142,23 +140,21 @@ def mock_decision(case):
 
 
 def offline_transport(current):
-    http = import_module(chat_model.DefaultAsyncHttpxClient.__mro__[1].__module__.split(".")[0])
-
     def response(request):
         body = json.loads(request.content)
         envelope = {"id": "only-fixture", "created": 0, "model": MODEL}
         if not body.get("stream"):
-            return http.Response(200, json={**envelope, "object": "chat.completion", "choices": [{
+            return httpx.Response(200, json={**envelope, "object": "chat.completion", "choices": [{
                 "index": 0, "finish_reason": "stop",
                 "message": {"role": "assistant", "content": json.dumps(mock_decision(current["case"]))},
             }]})
         body = [{**envelope, "object": "chat.completion.chunk", "choices": [{
             "index": 0, "finish_reason": reason, "delta": {"content": part},
         }]} for part, reason in [("仅用于", None), ("离线检查。", None), ("", "stop")]]
-        return http.Response(200, headers={"content-type": "text/event-stream"}, text="".join(
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="".join(
             "data: " + json.dumps(item) + "\n\n" for item in body) + "data: [DONE]\n\n")
 
-    return http.MockTransport(response)
+    return httpx.MockTransport(response)
 
 
 def check_answer(answer):
@@ -168,18 +164,18 @@ def check_answer(answer):
         raise OutboundRejected("Unapproved content in response evidence")
 
 
-def masked_decision(value, size=0):
+def masked_decision(value, depth=0):
     # For rejected proposals retain only known protocol vocabulary: never save guessed arguments.
     known = {"mapping", "kind", "learn", "use", "compare", "clarify", "none", "primary", "related",
              "prerequisite", "needs", "calls", "tool", "target", "read_course", "compare_runs", "get_run",
              "case_1", "case_2", "case_3", "recommended", "run_1", "pair_1", "experiment", "mode", "suggest",
              "apply", "prepare", "params", "high", "low", *CONCEPTS}
-    if size > 4:
+    if depth > 4:
         return "<redacted>"
     if isinstance(value, dict):
-        return {(k if k in known else "<unknown field>"): masked_decision(v, size + 1) for k, v in value.items()}
+        return {(k if k in known else "<unknown field>"): masked_decision(v, depth + 1) for k, v in value.items()}
     if isinstance(value, list):
-        return [masked_decision(v, size + 1) for v in value[:12]]
+        return [masked_decision(v, depth + 1) for v in value[:12]]
     return value if value is None or isinstance(value, str) and value in known else "<redacted>"
 
 
@@ -211,6 +207,8 @@ async def run_case(case, settings_tuple, current):
     else:
         result = {}
     inputs, counts = teaching_inputs(case, result)
+    if result["teaching_sections"]:
+        evidence["teaching_sections"] = result["teaching_sections"]
     current.update(phase="teaching", expected=inputs)
     start = monotonic()
     parts = []
@@ -258,9 +256,9 @@ def run(options):
     if not options.live:
         return
     live_settings = settings(live=True)
-    options.output.mkdir(parents=True, exist_ok=True)
-    budget = Budget(options.output / "request-ledger.jsonl", 96, "34-2027-01-02")
-    with guarded_chat(live_settings[0], budget, scope, approve):
+    archive = HERE.parents[1] / "docs/model-check-34/request-ledger.jsonl"
+    with Budget(options.output / "request-ledger.jsonl", 96, "34-2027-01-02", archive=archive) as budget, \
+            guarded_chat(live_settings[0], budget, scope, approve):
         for case in CASES:
             if case["id"] not in options.live:
                 continue

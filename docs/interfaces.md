@@ -119,7 +119,7 @@ E1 单一生产方：3 号 run.finished（succeeded/failed，带 run_id）；4 �
 
 ### G3 对话与停止
 
-- **POST /assistant/chat**：必填随机唯一 `turn_id`、非空 `message`；续聊带 `conversation_id`。可选 `cases`（本轮用户选择的 case_id、version 对数组）、`targets`（同 G5）。`draft` 有两种输入：明确点击准备为 `{case_id,version}`，按 C1 检查后直接建立助手消息；对话传当前面板为 `{case_id,version,revision,algorithm_id,algorithm_version,params,focus?}`，未选算法时两个算法字段均为 null。`focus` 是最后编辑或建议的参数名，帮助解释“改为 80”指哪个字段。两种输入均不带图片、文件号或文件名；自然语言提案依赖聊天算法事实开关，模型只接收授权的案例别名与 A1 核验的参数，不接收实际对象编号或自由文本参数值。不收 actor、角色、历史、摘要、工具结果、任意指令字段或源码；材料和运行由服务端重取。首发仅在校验通过后建会话。重发同一回合不启动第二次生成；本人重复键返回 409 并给可恢复的会话编号；不同属主不透露编号。已有活动回合另发返回 409。
+- **POST /assistant/chat**：必填随机唯一 `turn_id`、非空 `message`；续聊带 `conversation_id`。可选 `cases`（本轮用户选择的 case_id、version 对数组）、`targets`（同 G5）。`draft` 有两种输入：明确点击准备为 `{case_id,version}`，按 C1 检查后直接建立助手消息；对话传当前面板为 `{case_id,version,revision,algorithm_id,algorithm_version,params,focus?}`，未选算法时两个算法字段均为 null。`focus` 是最后编辑或建议的参数名，帮助解释“改为 80”指哪个字段。两种输入均不带图片、文件号或文件名。自然语言提案与参数出站由 `ASSISTANT_CHAT_EXPERIMENT_PARAMETERS_ENABLED` 单独开关，留空继承 `ASSISTANT_CHAT_ALGORITHM_FACTS_ENABLED`；参数仍在本地用 A1 核验，A1 部署事实是否出站另由算法事实开关决定。模型不接收实际对象编号或自由文本参数值。不收 actor、角色、历史、摘要、工具结果、任意指令字段或源码；材料和运行由服务端重取。首发仅在校验通过后建会话。重发同一回合不启动第二次生成；本人重复键返回 409 并给可恢复的会话编号；不同属主不透露编号。已有活动回合另发返回 409。
 - **响应**：200 `text/event-stream`，浏览器用带 Bearer 的 POST 流读取。每条事件含 conversation_id、turn_id、助手 message_id 和流内递增 seq（不是数据库消息序号）。`turn.started` → 零或多条过程事件 → 唯一终态。连接中断以 G2 持久状态为准，不自动重放 POST。
 
 | 事件 | 业务负载 |
